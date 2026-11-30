@@ -57,7 +57,7 @@ export type MusicSyncPlan = {
 export type CreativeBrief = {
   version: "v1";
   style: Style;
-  targetDurationSeconds: 90;
+  targetDurationSeconds: number;
   elevenMusicPrompt: string;
   timeline: TimelineItem[];
 };
@@ -71,6 +71,7 @@ export type Session = {
   questionIndex: number;
   conversation: ConversationMessage[];
   songMaterial?: SongMaterial;
+  memoryInterviewStep?: number;
   profile?: SongProfile;
   result?: Result;
   musicJob?: MusicJob;

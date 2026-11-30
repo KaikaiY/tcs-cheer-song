@@ -4,12 +4,12 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function mandatorySpec(timeline: TimelineItem[], useDefaultArrangement: boolean) {
+function mandatorySpec(timeline: TimelineItem[], targetSeconds: number, useDefaultArrangement: boolean) {
   const structure = timeline
     .map((item) => `- [${item.label}] ${clock(item.startSeconds)}–${clock(item.endSeconds)}：${item.energy}、${item.visualCategory}`)
     .join("\n");
   return `【必須仕様・最優先】
-- 曲の長さ：90秒（1分30秒）の完成曲。短い試聴版や一部だけの生成にしない。
+- 曲の長さ：${targetSeconds}秒（${Math.floor(targetSeconds / 60)}分${targetSeconds % 60}秒）の完成曲。上限は3分30秒。曲の展開と歌詞量を時間内に収め、最後は自然に終える。
 - 日本語の歌詞と歌唱は音楽AI自身が作る。ゲストのラジオネームは歌詞に入れない。
 - 本人が話した内容を、その人だけの一曲にする。思い出なら場面や言葉を大切に歌う。挑戦や願いには、本人の話に沿う場合にエールを添える。頑張れの連呼や「絶対できる」などの断言に頼らない。
 - 音の勢いと励まし方の強さは別々に決める。本人の具体的な好みが分からなければ、聞き取りやすい日本語の歌、中くらいのテンポ、自然に広がるサビを基本にする。シャウト、掛け声の連呼、応援団風の大合唱、極端な速さは、本人がその要素を好むと伝えている場合だけ使う。
@@ -22,7 +22,7 @@ ${structure}
 }
 
 export function addMandatorySpec(brief: CreativeBrief, useDefaultArrangement = false): CreativeBrief {
-  const header = mandatorySpec(brief.timeline, useDefaultArrangement);
+  const header = mandatorySpec(brief.timeline, brief.targetDurationSeconds, useDefaultArrangement);
   return {
     ...brief,
     elevenMusicPrompt: `${header}\n${brief.elevenMusicPrompt}`,

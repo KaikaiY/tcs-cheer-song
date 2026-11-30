@@ -1,19 +1,19 @@
 import "server-only";
-import { ElevenLabsClient, ElevenLabsError, Music } from "@elevenlabs/elevenlabs-js";
+import { ElevenLabsError } from "@elevenlabs/elevenlabs-js";
+import { composeMusic } from "@/lib/compose-music";
+import { MAX_MUSIC_SECONDS } from "@/lib/music-duration";
 import { privateHeaders, readBody, safeOrigin } from "@/lib/api";
 import { isRecord } from "@/lib/validation";
 
-const DURATION_MS = 90_000;
 const WINDOW_MS = 10 * 60_000;
 const MAX_REQUESTS_PER_WINDOW = 2;
 const attemptsByClient = new Map<string, number[]>();
 
-function validPrompt(value: unknown) {
+function validPrompt(value: unknown): value is string {
   return typeof value === "string"
     && value.length > 0
     && value.length <= 4_100
-    && value.includes("【必須仕様・最優先】")
-    && value.includes("曲の長さ：90秒（1分30秒）");
+    && value.includes("【必須仕様・最優先】");
 }
 
 function clientId(request: Request) {
@@ -33,6 +33,7 @@ function canGenerate(request: Request) {
 }
 
 function providerFailure(error: unknown) {
+  if (error instanceof Error && /^Eleven Musicの(?:音源の長さ|楽曲が3分)/u.test(error.message)) return { status: 502, error: error.message };
   const providerError = error instanceof ElevenLabsError ? error : null;
   // composeDetailed currently wraps SDK HTTP errors in a plain Error and keeps
   // only "Status code: NNN" in its message. Recover only that numeric status.
@@ -83,7 +84,7 @@ function energyForSection(name: string) {
   return "medium" as const;
 }
 
-function visualSyncFromLyrics(lyrics: ReturnType<typeof lyricsFromCompositionPlan>) {
+function visualSyncFromLyrics(lyrics: ReturnType<typeof lyricsFromCompositionPlan>, durationMs: number) {
   let startMs = 0;
   const sections = lyrics.map((section, index) => {
     const endMs = startMs + section.durationMs;
@@ -91,16 +92,19 @@ function visualSyncFromLyrics(lyrics: ReturnType<typeof lyricsFromCompositionPla
     startMs = endMs;
     return value;
   });
-  return { version: "v1", durationMs: startMs || DURATION_MS, sections };
+  return { version: "v1", durationMs, sections };
 }
 
 export async function POST(request: Request) {
   if (!safeOrigin(request)) return Response.json({ error: "この操作は許可されていません。" }, { status: 403, headers: privateHeaders });
-  let prompt: unknown;
+  let prompt: string;
+  let seconds: number;
   try {
     const body = await readBody(request);
     if (!isRecord(body) || !validPrompt(body.prompt)) throw new Error("Invalid prompt");
     prompt = body.prompt;
+    seconds = Number(prompt.match(/曲の長さ：(\d+)秒/u)?.[1]);
+    if (!Number.isInteger(seconds) || seconds < 6 || seconds > MAX_MUSIC_SECONDS) throw new Error("Invalid duration");
   } catch {
     return Response.json({ error: "楽曲設計書を確認してください。" }, { status: 400, headers: privateHeaders });
   }
@@ -110,23 +114,14 @@ export async function POST(request: Request) {
     return Response.json({ error: "短時間での生成上限に達しました。10分ほど待ってから再試行してください。" }, { status: 429, headers: privateHeaders });
   }
   try {
-    const client = new ElevenLabsClient();
-    // The SDK runtime exposes the enhanced Music wrapper here, but its client getter
-    // is typed as the generated base client (which only describes the raw stream).
-    const music = client.music as unknown as Music;
-    const result = await music.composeDetailed(
-      { prompt: prompt as string, musicLengthMs: DURATION_MS, modelId: "music_v2_5", withTimestamps: true },
-      { timeoutInSeconds: 120, abortSignal: request.signal },
-    );
+    const { output: result, audio, durationMs, wordTimestamps } = await composeMusic(prompt, seconds, request.signal);
     // music_v1 responds with sections; music_v2_5 responds with chunks.
     const lyrics = lyricsFromCompositionPlan(result.json.compositionPlan);
-    const visualSync = visualSyncFromLyrics(lyrics);
+    const visualSync = visualSyncFromLyrics(lyrics, durationMs);
     const response = new FormData();
-    response.append("audio", new Blob([new Uint8Array(result.audio)], { type: "audio/mpeg" }), result.filename || "ai-cheer-song.mp3");
+    response.append("audio", new Blob([audio], { type: "audio/mpeg" }), result.filename || "ai-cheer-song.mp3");
     response.append("lyrics", JSON.stringify(lyrics));
     response.append("visualSync", JSON.stringify(visualSync));
-    // The wrapper's MultipartResponse type currently omits this optional API field.
-    const wordTimestamps = (result.json as typeof result.json & { wordsTimestamps?: unknown[] }).wordsTimestamps || [];
     response.append("wordTimestamps", JSON.stringify(wordTimestamps));
     response.append("title", result.json.songMetadata.title || "AIオリジナル応援ソング");
     return new Response(response, {

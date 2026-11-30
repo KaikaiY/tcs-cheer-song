@@ -1,5 +1,5 @@
 export const privateHeaders = { "Cache-Control": "no-store" };
-export async function readBody(request: Request): Promise<unknown> {
+export async function readBody(request: Request, maxBytes = 16_384): Promise<unknown> {
   if (!request.headers.get("content-type")?.includes("application/json"))
     throw new Error("Invalid content type");
   // Stream limit also protects requests without Content-Length.
@@ -11,7 +11,7 @@ export async function readBody(request: Request): Promise<unknown> {
     const { value, done } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > 16_384) {
+    if (size > maxBytes) {
       await reader.cancel();
       throw new Error("Body too large");
     }

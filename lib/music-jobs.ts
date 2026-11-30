@@ -1,5 +1,5 @@
 import "server-only";
-import { ElevenLabsClient, Music } from "@elevenlabs/elevenlabs-js";
+import { composeMusic } from "./compose-music";
 import { addMandatorySpec } from "./prompt-format";
 import { mockCreativeBrief } from "./providers/mock-brief";
 import { mockSongProfile } from "./providers/mock-profile";
@@ -83,19 +83,18 @@ function failJob(job: InternalJob, error: string) { job.status = "failed"; job.e
 
 async function finishMusic(job: InternalJob) {
     if (!job.result) throw new Error("楽曲設計書が見つかりません。");
-    const signal = AbortSignal.timeout(120_000);
+    const signal = AbortSignal.timeout(395_000);
     const apiKey = process.env.ELEVENLABS_API_KEY;
     if (!apiKey) throw new Error("Eleven MusicのAPIキーが設定されていません。");
-    const music = new ElevenLabsClient().music as unknown as Music;
-    const output = await music.composeDetailed({ prompt: job.result.brief.elevenMusicPrompt, musicLengthMs: 90_000, modelId: "music_v2_5", withTimestamps: true }, { timeoutInSeconds: 120, abortSignal: signal });
+    const { output, audio, durationMs, wordTimestamps } = await composeMusic(job.result.brief.elevenMusicPrompt, job.result.brief.targetDurationSeconds, signal);
     const lyrics = lyricsFromPlan(output.json.compositionPlan);
     let startMs = 0;
     const sections = lyrics.map((item, index) => { const endMs = startMs + item.durationMs; const section = { id: `part-${index + 1}`, name: item.name, startMs, endMs, energy: "medium" }; startMs = endMs; return section; });
-    job.audio = new Uint8Array(output.audio);
-    await saveMusicFile(job.id, job.audio);
+    await saveMusicFile(job.id, audio);
+    job.audio = audio;
     job.title = output.json.songMetadata.title || "あなたのための一曲";
     job.lyrics = JSON.stringify(lyrics);
-    job.visualSync = JSON.stringify({ version: "v1", durationMs: startMs || 90_000, sections });
-    job.wordTimestamps = JSON.stringify((output.json as typeof output.json & { wordsTimestamps?: unknown[] }).wordsTimestamps || []);
+    job.visualSync = JSON.stringify({ version: "v1", durationMs, sections });
+    job.wordTimestamps = JSON.stringify(wordTimestamps);
     job.status = "ready";
 }

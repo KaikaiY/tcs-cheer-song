@@ -7,6 +7,7 @@ import {
   useCallback,
   useRef,
 } from "react";
+import { musicConfirmationStep } from "@/lib/memory-interview";
 import { usePathname } from "next/navigation";
 import { emptyAnswers, questions } from "@/lib/questions";
 import { isRecord, isStyle, parseCreativeBrief, parseSongProfile } from "@/lib/validation";
@@ -64,6 +65,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
                   ? value.questionIndex
                   : 0,
               songMaterial: parseSongMaterial(value.songMaterial),
+              memoryInterviewStep: typeof value.memoryInterviewStep === "number" && Number.isInteger(value.memoryInterviewStep) && value.memoryInterviewStep >= 0 ? Math.min(value.memoryInterviewStep, musicConfirmationStep) : undefined,
               completedPlaybackId: typeof value.completedPlaybackId === "string" ? value.completedPlaybackId : undefined,
               conversation: Array.isArray(value.conversation)
                 ? value.conversation.flatMap((message) => isRecord(message) && (message.role === "user" || message.role === "assistant") && typeof message.text === "string" && message.text.length <= 500 ? [{ role: message.role, text: message.text }] : [])

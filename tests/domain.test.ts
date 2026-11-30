@@ -1,10 +1,14 @@
+import { readMusicPreferences } from "../lib/music-preferences.ts";
+import { MAX_MUSIC_SECONDS, mp3DurationMs } from "../lib/music-duration.ts";
+import { buildLyricCues } from "../lib/lyric-sync.ts";
+import { interviewInstruction, isMusicConfirmation, memoryQuestions, musicConfirmationStep, musicInterviewStart, nextInterviewStep } from "../lib/memory-interview.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { answerErrors, parseCreativeBrief, parseSongProfile, parseSubmission, requiredAnswerErrors } from "../lib/validation.ts";
 import { mockCreativeBrief } from "../lib/providers/mock-brief.ts";
 import { addMandatorySpec } from "../lib/prompt-format.ts";
 import { readBody, safeOrigin } from "../lib/api.ts";
-import { isSongWithdrawal, materialConversation, parseSongMaterial, songTopicConversation, songTopicQuestion } from "../lib/song-material.ts";
+import { isSongWithdrawal, materialConversation, memoryMaterialConversation, wasSpokenInConversation, parseSongMaterial, songTopicConversation, songTopicQuestion } from "../lib/song-material.ts";
 import { formatRadioCaption } from "../lib/radio-brand.ts";
 import { isMeaningfulRadioTurn, isRadioName } from "../lib/radio-name.ts";
 import { fillExpectedAnswer, mergeTalkAnswers, nextQuestionId } from "../lib/talk.ts";
@@ -91,4 +95,78 @@ test("the song conversation starts after the festival greeting", () => {
   assert.equal(songTopicConversation([...greeting, interruptedTopic]), undefined);
   const festivalChoice = { role: "user" as const, text: "今の模型の話を曲にしたい。" };
   assert.deepEqual(songTopicConversation([...greeting, topic, festivalChoice]), [{ ...topic, text: songTopicQuestion }, festivalChoice]);
+});
+
+test("song duration may vary, with complete sections and a 210-second ceiling", () => {
+  const brief = mockCreativeBrief(parseSubmission(valid));
+  const timeline = brief.timeline.map((item, index) => index === 5 ? { ...item, endSeconds: 210 } : item);
+  assert.equal(parseCreativeBrief({ ...brief, targetDurationSeconds: MAX_MUSIC_SECONDS, timeline }).targetDurationSeconds, 210);
+  assert.throws(() => parseCreativeBrief({ ...brief, targetDurationSeconds: MAX_MUSIC_SECONDS + 1, timeline }));
+  const mp3Frame = new Uint8Array(576);
+  mp3Frame.set([0xff, 0xfb, 0xb4, 0]); // 192 kbps, 48 kHz, 1152 samples
+  assert.equal(mp3DurationMs(mp3Frame), 24);
+  assert.equal(mp3DurationMs(mp3Frame.slice(0, -1)), undefined);
+});
+
+test("live lyrics display sung words with real timings even without a composition plan", () => {
+  const timestamps = JSON.stringify([{ word: "歌った言葉", startMs: 1200, endMs: 1800 }]);
+  assert.deepEqual(buildLyricCues([], timestamps, 30, false), [
+    { section: "LIVE LYRICS", text: "歌った言葉", startSeconds: 1.2, endSeconds: 1.8, synced: true },
+  ]);
+  assert.deepEqual(buildLyricCues([{ name: "サビ", lines: ["設計書の歌詞"] }], null, 30, false), []);
+});
+
+test("memory interview asks all ticket questions before follow-ups and music", () => {
+  memoryQuestions.forEach((question, index) => assert.ok(interviewInstruction(index).includes(question)));
+  const secondFollowUp = memoryQuestions.length + 1;
+  assert.equal(nextInterviewStep(secondFollowUp, "電車の窓から夕焼けが見えました"), musicInterviewStart);
+  assert.equal(nextInterviewStep(secondFollowUp, "夕焼け"), musicInterviewStart - 1);
+  assert.equal(nextInterviewStep(secondFollowUp, "覚えていない"), musicInterviewStart);
+  assert.equal(musicConfirmationStep - musicInterviewStart, 4);
+  assert.match(interviewInstruction(musicConfirmationStep), /確認/);
+  assert.equal(isMusicConfirmation("はい。"), true);
+  assert.equal(isMusicConfirmation("はい、そんな感じでお願いします。"), true);
+  assert.equal(isMusicConfirmation("それで大丈夫です"), true);
+  assert.equal(isMusicConfirmation("はい、その感じで曲を作ってください。"), true);
+  assert.equal(isMusicConfirmation("はい、でもゆっくりに"), false);
+});
+
+test("memory selection keeps early and long answers alongside the final music confirmation", () => {
+  const scene = "駅まで走って最後に笑い合った";
+  const conversation = memoryMaterialConversation([
+    { role: "assistant", text: "どんな思い出ですか？" },
+    { role: "user", text: "帰り道のこと。".repeat(24) + scene },
+    ...Array.from({ length: 35 }, () => ({ role: "assistant" as const, text: "曲調について" })),
+    { role: "user", text: "はい" },
+  ]);
+  assert.equal(conversation.length, 30);
+  assert.ok(wasSpokenInConversation(conversation, scene));
+  assert.equal(conversation.at(-1)?.text, "はい");
+});
+
+test("material evidence tolerates transcript punctuation but requires the visitor's words", () => {
+  const conversation = [
+    { role: "user" as const, text: "ＴＣＳフェスで、友達と走った。" },
+    { role: "assistant" as const, text: "雨の中で走った？" },
+  ];
+  assert.ok(wasSpokenInConversation(conversation, "TCSフェスで友達と走った"));
+  assert.ok(!wasSpokenInConversation(conversation, "雨の中で走った"));
+});
+
+test("music preferences use independent evidence and keep reference names out of the generation prompt", () => {
+  const conversation = [
+    { role: "user" as const, text: "参考はサンプルバンド。ゆっくりで、ピアノを入れてください。" },
+    { role: "assistant" as const, text: "男性の歌声はどう？" },
+  ];
+  const result = readMusicPreferences({
+    reference: { hint: "サンプルバンド", evidence: "参考はサンプルバンド" },
+    tempo: { hint: "ゆっくり", evidence: "ゆっくりで" },
+    instruments: { hint: "ピアノ", evidence: "ピアノを入れてください" },
+    voice: { hint: "男性の歌声", evidence: "男性の歌声はどう？" },
+  }, conversation, "specified", false);
+  assert.equal(result.preference, "ゆっくり、ピアノ");
+  assert.equal(result.fields.find(({ key }) => key === "reference")?.accepted, true);
+  assert.equal(result.fields.find(({ key }) => key === "voice")?.accepted, false);
+  assert.equal(readMusicPreferences({}, conversation, "missing", false).preference, undefined);
+  assert.equal(readMusicPreferences({}, conversation, "default", false).preference, "おまかせ");
 });

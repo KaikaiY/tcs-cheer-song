@@ -1,0 +1,44 @@
+// These six questions also appear on the queue ticket.
+export const memoryQuestions = [
+  "どんな思い出を曲にしたいですか？",
+  "いつ、どこでの出来事ですか？",
+  "誰と一緒でしたか？ 一人での思い出なら、そのとき何をしていましたか？",
+  "いちばん心に残っている場面は何ですか？",
+  "そのとき、どんな気持ちでしたか？",
+  "今、その思い出を曲にするなら、どんな気持ちや言葉を残したいですか？",
+] as const;
+
+const musicQuestions = [
+  "好きな曲や歌手、あるいは参考にしたいジャンルはありますか？",
+  "参考にしたい曲ならどの部分が好きですか？ 曲のテンポや雰囲気の好みと合わせて聞く。",
+  "どんな歌声が合いそうですか？ 男性・女性の声、やわらかい声、力強い声などを例にする。",
+  "入れたい楽器や、サビでの盛り上がり方はありますか？",
+] as const;
+
+const optionalFollowUp = memoryQuestions.length + 2;
+export const musicInterviewStart = optionalFollowUp + 1;
+
+export function nextInterviewStep(step: number, answer: string) {
+  const next = Math.min(step + 1, musicConfirmationStep);
+  if (next !== optionalFollowUp) return next;
+  // Give the DJ one more opportunity if the last answer supplied very little
+  // material. A guest who declines to elaborate moves directly to music.
+  const compact = answer.replace(/[\p{P}\s]/gu, "");
+  const declined = /(?:覚えて(?:い)?ない|思い出せない|特にない|話したくない|わからない|分からない)/u.test(compact);
+  return !declined && compact.length < 12 ? optionalFollowUp : musicInterviewStart;
+}
+export const musicConfirmationStep = musicInterviewStart + musicQuestions.length;
+
+export function interviewInstruction(step: number) {
+  const question = memoryQuestions[step];
+  if (question) return `今の固定質問は「${question}」。この項目を必ず聞き、他の質問に進まない。すでに答えがあれば、その答えを一言拾って同じ項目を深掘りする。`;
+  if (step < musicInterviewStart) return "思い出の話に出た具体的な言葉を拾い、歌詞や曲の展開に使える新しい材料を一問だけ聞く。たとえばその場の台詞、音や景色、気持ちが変わった瞬間。固定質問や前の追加質問と重ねず、無理に個人情報やつらい話を聞かない。";
+  const music = musicQuestions[step - musicInterviewStart];
+  if (music) return `今の曲調の質問は「${music}」。一問だけ自然に聞き、希望がなければおまかせでよいと伝える。曲の長さは聞かない。`;
+  return "ここまで聞いた題材や曲調は言い直さず、「この内容で曲を作ってもいい？」とだけ確認する。修正があれば受け取って同じように確認し直す。曲の長さは聞かない。";
+}
+
+export function isMusicConfirmation(text: string) {
+  const answer = text.trim().replace(/^(?:はい|うん|ええ)[、,\s]+/u, "");
+  return /^(?:はい|うん|ええ|そう(?:です|だね)?|オッケー(?:です)?|OK(?:です)?|(?:(?:それ|そ(?:の|んな)感じ)で)?(?:いい(?:です|よ)?|大丈夫(?:です)?|お願いします|(?:曲を)?作って(?:ください)?|曲にして(?:ください)?)|それで|その感じで)[。！!\s]*$/iu.test(answer);
+}

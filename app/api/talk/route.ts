@@ -22,17 +22,18 @@ function parseInput(value: unknown) {
 export async function POST(request: Request) {
   if (!safeOrigin(request)) return Response.json({ error: "この操作は許可されていません。" }, { status: 403, headers: privateHeaders });
   let body: unknown;
-  try { body = await readBody(request); } catch { return Response.json({ error: "入力内容を確認してください。" }, { status: 400, headers: privateHeaders }); }
+  try { body = await readBody(request, 65_536); } catch { return Response.json({ error: "入力内容を確認してください。" }, { status: 400, headers: privateHeaders }); }
   const stage = isRecord(body) && Array.isArray(body.songConversation) ? "song_material" : "talk";
   try {
     const mock = process.env.USE_MOCK_AI === "true" || !process.env.OPENAI_API_KEY;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
     if (isRecord(body) && Array.isArray(body.songConversation)) {
-      const conversation = body.songConversation.slice(-16).flatMap((item): ConversationMessage[] =>
+      if (mock) return Response.json({ error: "ライブ会話の読み取りにはOpenAIの設定が必要です。" }, { status: 503, headers: privateHeaders });
+      const conversation = body.songConversation.slice(-30).flatMap((item): ConversationMessage[] =>
         isRecord(item) && (item.role === "user" || item.role === "assistant") && typeof item.text === "string"
           ? [{ role: item.role, text: item.text.slice(0, 500) }]
           : []);
-      const selection = !mock && conversation.at(-1)?.role === "user"
+      const selection = conversation.at(-1)?.role === "user"
         ? await openaiSongMaterial(conversation, signal, parseSongMaterial(body.storyDraft))
         : { material: null, waitingFor: "story" };
       return Response.json(selection, { headers: privateHeaders });

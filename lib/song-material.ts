@@ -46,3 +46,20 @@ export function materialConversation(conversation: ConversationMessage[], draft?
   for (let index = conversation.length - 1; index >= 0 && retained.size < 9; index -= 1) retained.add(index);
   return conversation.filter((_, index) => retained.has(index));
 }
+
+/** Keep the opening interview even when a long discussion follows it. */
+export function memoryMaterialConversation(conversation: ConversationMessage[]) {
+  const maxTurns = 30;
+  const storyTurns = 18;
+  const selected = conversation.length > maxTurns
+    ? [...conversation.slice(0, storyTurns), ...conversation.slice(-(maxTurns - storyTurns))]
+    : conversation;
+  return selected.map(({ role, text }) => ({ role, text: text.slice(0, 500) }));
+}
+
+export function wasSpokenInConversation(conversation: ConversationMessage[], excerpt: unknown) {
+  if (typeof excerpt !== "string") return false;
+  const normalize = (text: string) => text.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
+  const value = normalize(excerpt);
+  return value.length > 0 && conversation.some(({ role, text }) => role === "user" && normalize(text).includes(value));
+}

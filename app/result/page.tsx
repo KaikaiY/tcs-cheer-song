@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { Guard, Stage } from "@/components/shell";
 import { useSession } from "@/components/session";
 import { clearGeneratedMusic, readGeneratedMusic } from "@/lib/music-runtime";
+import { DjStage } from "@/components/dj-stage";
+import { deriveStage, sectionForPlayback } from "@/lib/stage";
 import { djSignoff } from "@/lib/dj-signoff";
 import { buildLyricCues, type LyricSection } from "@/lib/lyric-sync";
 
 export default function ResultPage() { return <Guard level="result"><MusicVideo /></Guard>; }
 
-type MusicSource = { audioUrl: string; title: string; lyrics: string | null };
+type MusicSource = { audioUrl: string; title: string; lyrics: string | null; visualSync?: string | null };
 const demoLyrics: LyricSection[] = [
   { name: "INTRO", lines: ["さあ行こう　TCSフェスへ", "小さな一歩が　未来を変える"] },
   { name: "VERSE", lines: ["かいかい　積み重ねた日々", "開発の先に　笑顔が待ってる"] },
@@ -32,7 +34,7 @@ function MusicVideo() {
   const job = data.musicJob;
   const playbackId = job?.id ?? "current-result";
   const ended = data.completedPlaybackId === playbackId;
-  const generated: (MusicSource & { wordTimestamps: string | null }) | null = saved ? { ...saved, wordTimestamps: saved.wordTimestamps } : (job?.status === "ready" && job.result ? { audioUrl: `/api/music-jobs/${job.id}/audio`, title: job.title || "あなたのための一曲", lyrics: job.lyrics || null, wordTimestamps: job.wordTimestamps || null } : null);
+  const generated: (MusicSource & { wordTimestamps: string | null }) | null = saved ? { ...saved, wordTimestamps: saved.wordTimestamps } : (job?.status === "ready" && job.result ? { audioUrl: `/api/music-jobs/${job.id}/audio`, title: job.title || "あなたのための一曲", lyrics: job.lyrics || null, visualSync: job.visualSync || null, wordTimestamps: job.wordTimestamps || null } : null);
   const isDemo = data.mode === "demo";
   const demoAudioUrl = data.mockScenario === "audio-fail" ? "/audio/radio-unavailable.wav" : data.style === "female_idol" ? "/audio/idol-demo.wav" : "/audio/cheer-demo.wav";
   const source: (MusicSource & { wordTimestamps: string | null }) | null = isDemo ? { audioUrl: saved?.audioUrl || demoAudioUrl, title: data.style === "female_idol" ? "きらめくエール" : "TCS フルスロットル！", lyrics: JSON.stringify(demoLyrics), wordTimestamps: null } : generated;
@@ -52,9 +54,9 @@ function MusicVideo() {
   if (!result || !source) return null;
   const style = result.brief.style;
   const sections = parseLyrics(source.lyrics);
-  const cues = buildLyricCues(sections, source.wordTimestamps, duration);
-  const activeCue = cues.find((cue) => currentTime >= cue.startSeconds && currentTime < cue.endSeconds) || cues.find((cue) => cue.startSeconds > currentTime) || cues.at(-1);
-  const activeLine = activeCue?.text || "まもなく歌詞が表示されます";
+  const cues = buildLyricCues(sections, source.wordTimestamps, duration, isDemo);
+  const activeCue = cues.find((cue) => currentTime >= cue.startSeconds && currentTime < cue.endSeconds);
+  const sungLines = cues.filter((cue) => cue.synced).map((cue) => cue.text);
 
   function completePlayback() {
     if (ended || signoffRequest.current) return;
@@ -98,13 +100,14 @@ function MusicVideo() {
 
   return <Stage minimal><section className={`mv-scene ${style}`}>
     <div className="mv-video radio-booth-backdrop" aria-hidden="true" />
+    <DjStage stage={deriveStage({ screen: "result", jobStatus: job?.status, audio: ended ? "ended" : playing ? "playing" : hasStarted ? "paused" : "idle" })} section={sectionForPlayback(source, currentTime, activeCue && !activeCue.synced ? activeCue.section : undefined)} />
     <div className="mv-shade" />
     <div className="dj-bird-placeholder dj-bird-result" aria-label="仮の鳥型DJシルエット"><i /><b /><em /></div>
     <header className="mv-header radio-mv-header"><span>{radioStation} 90.0</span><b>{radioShow}</b><span>{isDemo ? "DEMO BROADCAST" : "LIVE BROADCAST"}</span></header>
     <div className={`radio-play-meter${playing ? " is-playing" : ""}`} aria-label={playing ? "再生中" : "停止中"}><i /><i /><i /><i /><i /></div>
     <main className="mv-center">
       <div className={`mv-title-card${hasStarted || ended ? " is-hidden" : ""}`} aria-hidden={hasStarted || ended}><p>{radioStation} · NOW PLAYING</p><h1>{source.title}</h1><span>{radioDj}から、あなたへの一曲です</span></div>
-      {!ended && <div className="mv-caption" aria-live="polite"><span>{activeCue?.section || "LYRICS"}{activeCue?.synced ? " · SYNCED" : " · DEMO TIMING"}</span><strong>{activeLine}</strong></div>}
+      {!ended && activeCue && <div className="mv-caption" aria-live="polite"><span>{activeCue.section}{activeCue.synced ? " · SYNCED" : " · DEMO TIMING"}</span><strong>{activeCue.text}</strong></div>}
       {ended && <p className="radio-signoff" role="status">{djSignoff(data.answers.nickname, source.title)}</p>}
     </main>
     <footer className="mv-controls">
@@ -113,9 +116,9 @@ function MusicVideo() {
       {process.env.NODE_ENV === "development" && <small>再生（開発用） {audioError ? "失敗" : ended ? "終了" : playing ? "再生中" : hasStarted ? "一時停止中" : "開始待ち"}</small>}
       <button className="mv-end" onClick={finish}>最初に戻る</button>
     </footer>
-    <audio ref={audio} src={ended ? undefined : source.audioUrl} preload="metadata" onLoadedMetadata={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 90)} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onPlay={() => { setHasStarted(true); setPlaying(true); }} onPause={() => setPlaying(false)} onEnded={completePlayback} onError={() => setAudioError("音源を届けられませんでした。もう一度、放送をつなぎ直してください。")} />
+    <audio ref={audio} src={ended ? undefined : source.audioUrl} preload="metadata" onLoadedMetadata={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 90)} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onPlay={() => { setAudioError(""); setHasStarted(true); setPlaying(true); }} onPause={() => setPlaying(false)} onEnded={completePlayback} onError={() => { setPlaying(false); setAudioError("音源を届けられませんでした。もう一度、放送をつなぎ直してください。"); }} />
     <audio ref={signoffAudio} />
     {!ended && audioError && <p className="mv-error" role="alert">{audioError}<button onClick={retryAudio}>もう一度つなぐ</button></p>}
-    <details className="mv-details"><summary>歌詞・楽曲設計を見る</summary><div>{sections.map((section, index) => <section key={`${section.name}-${index}`}><b>{section.name}</b><p>{section.lines.join("\n")}</p></section>)}</div></details>
+    {ended && (isDemo || sungLines.length > 0) && <details className="mv-details"><summary>歌詞を見る</summary><div>{isDemo ? sections.map((section, index) => <section key={`${section.name}-${index}`}><b>{section.name}</b><p>{section.lines.join("\n")}</p></section>) : <p>{sungLines.join("\n")}</p>}</div></details>}
   </section></Stage>;
 }

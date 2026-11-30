@@ -7,6 +7,12 @@ import ts from "typescript";
 const directory = mkdtempSync(join(tmpdir(), "tcs-tests-"));
 const files = [
   "tests/domain.test.ts",
+  "tests/stage.test.ts",
+  "lib/stage.ts",
+  "lib/music-duration.ts",
+  "lib/music-preferences.ts",
+  "lib/lyric-sync.ts",
+  "lib/memory-interview.ts",
   "lib/validation.ts",
   "lib/api.ts",
   "lib/types.ts",
@@ -39,6 +45,6 @@ for (const file of files) {
 }
 execFileSync(
   process.execPath,
-  ["--test", join(directory, "tests/domain.test.js")],
+  ["--test", join(directory, "tests/domain.test.js"), join(directory, "tests/stage.test.js")],
   { stdio: "inherit" },
 );
