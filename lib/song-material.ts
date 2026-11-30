@@ -1,7 +1,9 @@
 import type { ConversationMessage } from "./types";
 import { isRecord } from "./validation";
 
-export type SongMaterial = { topic: string; scene: string; sceneDetails?: string[]; musicPreference?: string };
+export type VocalGender = "female" | "male";
+
+export type SongMaterial = { topic: string; scene: string; sceneDetails?: string[]; musicPreference?: string; vocalGender?: VocalGender };
 
 export function parseSongMaterial(value: unknown): SongMaterial | undefined {
   if (!isRecord(value) || typeof value.topic !== "string" || typeof value.scene !== "string") return;
@@ -15,7 +17,7 @@ export function parseSongMaterial(value: unknown): SongMaterial | undefined {
   if (!("musicPreference" in value)) return story;
   if (typeof value.musicPreference !== "string") return;
   const musicPreference = value.musicPreference.trim();
-  if (musicPreference && musicPreference.length <= 100) return { ...story, musicPreference };
+  if (musicPreference && musicPreference.length <= 100) return { ...story, musicPreference, ...(value.vocalGender === "female" || value.vocalGender === "male" ? { vocalGender: value.vocalGender } : {}) };
 }
 
 export function isSongWithdrawal(text: string) {

@@ -108,7 +108,7 @@ export async function openaiSongMaterial(conversation: ConversationMessage[], si
 
 曲調:
 - musicFields の reference（参考曲・歌手）、genre（ジャンル）、tempo（テンポ）、mood（雰囲気）、voice（歌声の性別・質感）、instruments（楽器）、dynamics（盛り上がり方）を確認する。項目ごとに、本人の最新の希望を15文字程度の短い日本語のフレーズで hint に、根拠となる本人の一発言から連続した原文を evidence に入れる。確認の「はい」ではなく、以前に伝えた希望を根拠にする。不明や項目単体をおまかせの場合は両方空にする。
-- 参考曲や歌手名の固有名は reference だけに入れる。ほかの項目には本人が言った音の好みを、名前を省いて残す。曲の希望と、思い出の雰囲気を混同しない。DJだけが言った提案は採用しない。
+- 参考曲や歌手名の固有名は reference だけに入れる。ほかの項目には本人が言った音の好みを、名前を省いて残す。voice では「女性で」「男性で」のような短い回答も拾い、性別が明示されたら hint に「女性」または「男性」を含める。曲の希望と、思い出の雰囲気を混同しない。DJだけが言った提案は採用しない。
 - musicStatus は、音の希望が一つでもあれば specified。曲調全体をおまかせと言った場合、または参考名以外の希望がなく本人がそのまま進めると確認した場合は default。材料が不足している場合は missing。全体を明示的におまかせと言った場合、musicFields は空にする。題材と曲調はそれぞれ独立して返す。`,
     input: JSON.stringify({ previousStory, conversation }),
     max_output_tokens: 1600,
@@ -169,7 +169,7 @@ export async function openaiSongMaterial(conversation: ConversationMessage[], si
   const music = readMusicPreferences(musicFields, conversation, musicStatus, delegated);
   const diagnostics = process.env.NODE_ENV === "development" ? { music } : {};
   if (!material) return { material: null, waitingFor: "story", ...diagnostics } as const;
-  const ready = music.preference ? parseSongMaterial({ ...material, musicPreference: music.preference }) : undefined;
+  const ready = music.preference ? parseSongMaterial({ ...material, musicPreference: music.preference, vocalGender: music.vocalGender }) : undefined;
   return ready?.musicPreference
     ? { material: ready, waitingFor: null, ...diagnostics }
     : { material: null, waitingFor: "music", storyDraft: material, ...diagnostics } as const;

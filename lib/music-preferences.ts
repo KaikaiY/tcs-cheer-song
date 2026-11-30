@@ -1,4 +1,4 @@
-import { wasSpokenInConversation } from "./song-material";
+import { wasSpokenInConversation, type VocalGender } from "./song-material";
 import type { ConversationMessage } from "./types";
 import { isRecord } from "./validation";
 
@@ -35,8 +35,16 @@ export function readMusicPreferences(
     const cap = Math.floor((100 - (hints.length - 1) * separator.length) / hints.length);
     preference = hints.map((hint) => hint.slice(0, cap)).join(separator);
   }
+  const voice = fields.find(({ key, accepted }) => key === "voice" && accepted);
+  const voiceHint = voice?.hint ?? "";
+  const female = /女性|女声|女の人/u.test(voiceHint);
+  const male = /男性|男声|男の人/u.test(voiceHint);
+  const vocalGender: VocalGender | undefined = !delegated && !/以外|なし|ではなく|じゃなく/u.test(voiceHint) && female !== male
+    ? female ? "female" : "male"
+    : undefined;
   return {
     fields,
+    vocalGender,
     preference: (delegated ? "おまかせ" : preference || (status === "default" ? "おまかせ" : "")) || undefined,
   };
 }

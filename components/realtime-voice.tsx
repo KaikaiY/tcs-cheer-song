@@ -1,7 +1,7 @@
 "use client";
 import { formatRadioCaption, radioDjReading, radioShow, radioStationReading } from "@/lib/radio-brand";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { songIntroduction, waitingConversation, waitingOpening, yellowBirdInstructions, yellowBirdLanguage, yellowBirdTone } from "@/lib/prompts/dj-yellow-bird";
+import { microphoneInstruction, songIntroduction, waitingConversation, waitingOpening, yellowBirdInstructions, yellowBirdLanguage, yellowBirdTone } from "@/lib/prompts/dj-yellow-bird";
 import { connectRealtimeCall, takeRealtimeCall } from "@/lib/realtime-call";
 import { interviewInstruction } from "@/lib/memory-interview";
 import type { Style } from "@/lib/types";
@@ -23,7 +23,6 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
   const spokenGuidance = useRef<string | undefined>(undefined);
   const activity = useRef({ generating: false, playing: false, changed: 0 });
   const transcriptPendingUntil = useRef(0);
-  const lastDjAskedQuestion = useRef(false);
   const commitTimer = useRef(0);
   const awaitingTranscript = useRef(false);
   const committedItem = useRef<string | undefined>(undefined);
@@ -49,7 +48,6 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
     introductionId.current = undefined;
     introductionDrained.current = false;
     transcriptPendingUntil.current = 0;
-    lastDjAskedQuestion.current = false;
     window.clearTimeout(commitTimer.current);
     awaitingTranscript.current = false;
     committedItem.current = undefined;
@@ -154,7 +152,7 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
       }
       const { generating, playing, changed } = activity.current;
       const now = Date.now();
-      const quietTime = guidance === "ready" ? lastDjAskedQuestion.current ? 7000 : 2500 : 900;
+      const quietTime = guidance === "ready" ? 1200 : 900;
       if (micHold.current !== null || generating || playing || now < transcriptPendingUntil.current || now - Math.max(changed, guidance === "ready" ? readySince : 0) < quietTime) return;
       const text = guidance === "create" ? waitingOpening : songIntroduction;
       spokenGuidance.current = guidance;
@@ -211,7 +209,6 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
         captionPlayback.current = { responseId: undefined, startedAt: 0, shown: "", timer: 0 };
         assistantTranscript.current = "";
         if (text) {
-          lastDjAskedQuestion.current = /[？?]/u.test(text);
           callbacks.current.onLiveTranscript("assistant", text, true);
           callbacks.current.onTranscript("assistant", text);
         }
@@ -279,7 +276,6 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
               return;
             }
             activity.current.changed = Date.now();
-            lastDjAskedQuestion.current = false;
             if (introductionDrained.current) {
               introductionDrained.current = false;
               spokenGuidance.current = undefined;
@@ -332,7 +328,7 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
         } catch { /* Ignore non-JSON events. */ }
       };
       activity.current.generating = true;
-      const greeting = `「こちら${radioStationReading}、${radioShow}。${radioDjReading}だよ」と名乗る。${nickname ? `「${nickname}さん」と呼びかける。` : ""}「あなたの思い出を音楽に」をテーマとして紹介し、マイクを押しながら話し、離すと返事が来ると短く案内する。`;
+      const greeting = `「こちら${radioStationReading}、${radioShow}。${radioDjReading}だよ」と名乗る。${nickname ? `「${nickname}さん」と呼びかける。` : ""}「あなたの思い出を音楽に」がテーマだと短く伝える。続けて次の操作案内をそのまま読み上げる。「${microphoneInstruction}」`;
       if (phase === "waiting") spokenGuidance.current = "create";
       const opening = phase === "waiting"
         ? waitingOpening

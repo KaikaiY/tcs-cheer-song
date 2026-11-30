@@ -170,3 +170,16 @@ test("music preferences use independent evidence and keep reference names out of
   assert.equal(readMusicPreferences({}, conversation, "missing", false).preference, undefined);
   assert.equal(readMusicPreferences({}, conversation, "default", false).preference, "おまかせ");
 });
+
+test("an explicit vocal gender reaches the mandatory composition instructions", () => {
+  const conversation = [{ role: "user" as const, text: "女性でお願いします。" }];
+  const preferences = readMusicPreferences({
+    voice: { hint: "女性の歌声", evidence: "女性でお願いします" },
+  }, conversation, "specified", false);
+  const material = parseSongMaterial({ topic: "帰り道", scene: "駅まで走った", musicPreference: preferences.preference, vocalGender: preferences.vocalGender });
+  assert.equal(material?.vocalGender, "female");
+  const brief = addMandatorySpec(mockCreativeBrief(parseSubmission(valid)), false, material?.vocalGender);
+  assert.match(brief.elevenMusicPrompt, /歌唱の必須条件：全編を女性ボーカルで歌う/);
+  assert.ok(brief.elevenMusicPrompt.indexOf("女性ボーカル") < brief.elevenMusicPrompt.indexOf("【楽曲の方向性】"));
+  assert.equal(readMusicPreferences({ voice: { hint: "男性の歌声", evidence: "男性で" } }, conversation, "specified", false).vocalGender, undefined);
+});

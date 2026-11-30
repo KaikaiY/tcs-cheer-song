@@ -384,6 +384,7 @@ function TalkInterview() {
 
   const canConfirm = !isDemo && !job && (data.memoryInterviewStep ?? 0) >= musicConfirmationStep
     && !checkingMaterial && !summarizing && !materialIssue && !(error && data.songMaterial);
+  const vocalGender = data.songMaterial ? data.songMaterial.vocalGender : musicDiagnostics?.vocalGender;
   const assistantIsSpeaking = caption?.role === "assistant";
   const demoIntroduction = isDemo && playable;
   const readyLine = `${nickname ? nickname + "さん。" : ""}あなたのための一曲をお届けします。`;
@@ -438,6 +439,7 @@ function TalkInterview() {
                   return <li key={key}><b>{musicPreferenceFields[key]}</b> {status}{field?.hint && ` ／ ${field.hint}`}{field?.evidence && ` ／ 発言「${field.evidence}」`}</li>;
                 })}</ul>
               </li>
+              <li>歌唱の必須指定 {vocalGender === "female" ? "女性ボーカル" : vocalGender === "male" ? "男性ボーカル" : "指定なし"}</li>
               <li>生成に渡す曲調 {data.songMaterial?.musicPreference ?? musicDiagnostics?.preference ?? "未確定"}</li>
               <li>楽曲制作 {job?.status ?? (summarizing ? "開始リクエスト中" : error && data.songMaterial ? "開始失敗" : "未開始")}{pollFailure && "（状態の取得に失敗）"}</li>
               <li>音源 {playable ? "再生可能" : readyJob ? error ? "読み込み失敗" : "読み込み中" : "未取得"}</li>

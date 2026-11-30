@@ -65,7 +65,7 @@ async function run(job: InternalJob, input: JobInput) {
   job.profile = profile;
   try {
     const submission = { consent: true as const, style: input.style, answers: input.answers, profile };
-    const brief = addMandatorySpec(parseCreativeBrief(mock ? mockCreativeBrief(submission) : await openaiCreativeBrief(submission, signal)), input.material?.musicPreference === "おまかせ");
+    const brief = addMandatorySpec(parseCreativeBrief(mock ? mockCreativeBrief(submission) : await openaiCreativeBrief(submission, signal)), input.material?.musicPreference === "おまかせ", input.material?.vocalGender);
     job.result = { brief, briefMode: mock ? "mock" : "live" };
   } catch { failJob(job, "楽曲の設計書を作成できませんでした。時間をおいて、音楽生成をもう一度お試しください。"); return; }
   job.status = "generating";
