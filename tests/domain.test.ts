@@ -1,3 +1,5 @@
+import { djSignoff } from "../lib/dj-signoff.ts";
+import { songIntroductionLine } from "../lib/prompts/dj-yellow-bird.ts";
 import { readMusicPreferences } from "../lib/music-preferences.ts";
 import { MAX_MUSIC_SECONDS, mp3DurationMs } from "../lib/music-duration.ts";
 import { buildLyricCues } from "../lib/lyric-sync.ts";
@@ -139,7 +141,7 @@ test("memory selection keeps early and long answers alongside the final music co
     ...Array.from({ length: 35 }, () => ({ role: "assistant" as const, text: "曲調について" })),
     { role: "user", text: "はい" },
   ]);
-  assert.equal(conversation.length, 30);
+  assert.equal(conversation.length, 38);
   assert.ok(wasSpokenInConversation(conversation, scene));
   assert.equal(conversation.at(-1)?.text, "はい");
 });
@@ -181,5 +183,48 @@ test("an explicit vocal gender reaches the mandatory composition instructions", 
   const brief = addMandatorySpec(mockCreativeBrief(parseSubmission(valid)), false, material?.vocalGender);
   assert.match(brief.elevenMusicPrompt, /歌唱の必須条件：全編を女性ボーカルで歌う/);
   assert.ok(brief.elevenMusicPrompt.indexOf("女性ボーカル") < brief.elevenMusicPrompt.indexOf("【楽曲の方向性】"));
-  assert.equal(readMusicPreferences({ voice: { hint: "男性の歌声", evidence: "男性で" } }, conversation, "specified", false).vocalGender, undefined);
+  assert.equal(readMusicPreferences({ voice: { hint: "男性の歌声", evidence: "男性で" } }, conversation, "specified", false).vocalGender, "female");
+});
+
+test("DJ introduction thanks the listener and hands off to the song", () => {
+  const line = songIntroductionLine("アキ");
+  assert.match(line, /^アキさん、待っててくれてありがとう。/u);
+  assert.match(line, /それじゃあ、聴いてください。$/u);
+});
+
+test("DJ closing thanks the listener and incorporates a personal reflection", () => {
+  assert.equal(djSignoff("アキ", "あの日の笑い声が、次の一歩でも力になったらいいね。"),
+    "アキさん、今日は話してくれてありがとう。あの日の笑い声が、次の一歩でも力になったらいいね。またスタジオでね。");
+  assert.match(djSignoff(""), /今日話してくれたあの日のこと/u);
+});
+
+test("long material history preserves answers between earlier questions and later supplements", () => {
+  const conversation = [
+    { role: "user" as const, text: "女性のボーカルで、ゆっくりお願いします。" },
+    ...Array.from({ length: 70 }, () => ({ role: "assistant" as const, text: "あ".repeat(500) })),
+    { role: "user" as const, text: "いちばん覚えているのは友達と雨の中を走ったことです。" },
+  ];
+  const selected = memoryMaterialConversation(conversation);
+  assert.equal(selected[0]?.text, conversation[0].text);
+  assert.equal(selected.at(-1)?.text, conversation.at(-1)?.text);
+  assert.ok(new TextEncoder().encode(JSON.stringify({ songConversation: selected })).length < 65_536);
+});
+
+test("the latest spoken correction and the explicit selector beat an older extracted voice", () => {
+  const conversation = [
+    { role: "user" as const, text: "女性のボーカルで、ピアノを入れてください。" },
+    { role: "assistant" as const, text: "歌声はどんな感じがいい？" },
+    { role: "user" as const, text: "女性じゃなくて、男性でお願いします。" },
+    { role: "user" as const, text: "曲の雰囲気はおまかせ。お願いします。" },
+  ];
+  const fields = {
+    voice: { hint: "やわらかい女性の声", evidence: "女性のボーカルで" },
+    instruments: { hint: "ピアノ", evidence: "ピアノを入れてください" },
+  };
+  const corrected = readMusicPreferences(fields, conversation, "specified", false);
+  assert.equal(corrected.vocalGender, "male");
+  assert.equal(corrected.preference, "男性ボーカル、ピアノ");
+  assert.equal(readMusicPreferences(fields, conversation, "specified", false, "female").vocalGender, "female");
+  assert.equal(readMusicPreferences({}, [], "missing", false, "male").preference, "男性ボーカル");
+  assert.equal(readMusicPreferences(fields, [...conversation, { role: "user", text: "歌声はおまかせ" }], "specified", false).preference, "ピアノ");
 });

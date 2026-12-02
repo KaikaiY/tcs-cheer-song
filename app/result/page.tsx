@@ -1,9 +1,11 @@
 "use client";
+import { showDevelopmentControls } from "@/lib/development-controls";
 import { radioDj, radioShow, radioStation } from "@/lib/radio-brand";
 import { useEffect, useRef, useState } from "react";
 import { Guard, Stage } from "@/components/shell";
 import { useSession } from "@/components/session";
 import { clearGeneratedMusic, readGeneratedMusic } from "@/lib/music-runtime";
+import { DjDialogue } from "@/components/dj-dialogue";
 import { DjStage } from "@/components/dj-stage";
 import { deriveStage, sectionForPlayback } from "@/lib/stage";
 import { djSignoff } from "@/lib/dj-signoff";
@@ -24,6 +26,9 @@ function MusicVideo() {
   const audio = useRef<HTMLAudioElement>(null);
   const signoffAudio = useRef<HTMLAudioElement>(null);
   const signoffRequest = useRef<AbortController | null>(null);
+  const signoffReady = useRef<Promise<void> | null>(null);
+  const signoffPlayed = useRef(false);
+  const [signoffText, setSignoffText] = useState("");
   const signoffUrl = useRef<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(90);
@@ -47,8 +52,12 @@ function MusicVideo() {
     const player = signoffAudio.current;
     return () => {
       signoffRequest.current?.abort();
+      signoffRequest.current = null;
+      signoffReady.current = null;
+      signoffPlayed.current = false;
       player?.pause();
       if (signoffUrl.current) URL.revokeObjectURL(signoffUrl.current);
+      signoffUrl.current = null;
     };
   }, [result, source?.audioUrl]);
   if (!result || !source) return null;
@@ -58,34 +67,50 @@ function MusicVideo() {
   const activeCue = cues.find((cue) => currentTime >= cue.startSeconds && currentTime < cue.endSeconds);
   const sungLines = cues.filter((cue) => cue.synced).map((cue) => cue.text);
 
-  function completePlayback() {
-    if (ended || signoffRequest.current) return;
-    setPlaying(false);
-    setCurrentTime(duration);
-    setAudioError("");
-    update({ completedPlaybackId: playbackId });
-    if (isDemo || !source) return;
+  function prepareSignoff() {
+    if (isDemo || signoffReady.current) return;
     const controller = new AbortController();
     signoffRequest.current = controller;
-    void (async () => {
+    signoffReady.current = (async () => {
       try {
         const response = await fetch("/api/dj-signoff", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ nickname: data.answers.nickname, title: source.title, style }),
+          body: JSON.stringify({
+            nickname: data.answers.nickname,
+            style,
+            voice: data.djVoice,
+            material: data.songMaterial,
+            remarks: data.conversation.filter(({ role }) => role === "user").slice(-20).map(({ text }) => text.slice(0, 160)),
+          }),
           signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
+        const line = response.headers.get("X-DJ-Signoff");
+        if (line) setSignoffText(decodeURIComponent(line));
         if (!response.ok) return;
         const speech = await response.blob();
         const player = signoffAudio.current;
         if (controller.signal.aborted || !player || !speech.size) return;
         signoffUrl.current = URL.createObjectURL(speech);
         player.src = signoffUrl.current;
-        await player.play();
       } catch {
-        // The same sign-off remains visible if playback is unavailable.
+        // The closing text remains available even when speech is unavailable.
       }
     })();
+  }
+
+  function completePlayback() {
+    if (ended || signoffPlayed.current) return;
+    signoffPlayed.current = true;
+    setPlaying(false);
+    setCurrentTime(duration);
+    setAudioError("");
+    update({ completedPlaybackId: playbackId });
+    prepareSignoff();
+    void signoffReady.current?.then(() => {
+      if (signoffPlayed.current && signoffUrl.current) void signoffAudio.current?.play().catch(() => undefined);
+    });
   }
 
   function toggle() {
@@ -103,20 +128,20 @@ function MusicVideo() {
     <DjStage stage={deriveStage({ screen: "result", jobStatus: job?.status, audio: ended ? "ended" : playing ? "playing" : hasStarted ? "paused" : "idle" })} section={sectionForPlayback(source, currentTime, activeCue && !activeCue.synced ? activeCue.section : undefined)} />
     <div className="mv-shade" />
     <div className="dj-bird-placeholder dj-bird-result" aria-label="仮の鳥型DJシルエット"><i /><b /><em /></div>
-    <header className="mv-header radio-mv-header"><span>{radioStation} 90.0</span><b>{radioShow}</b><span>{isDemo ? "DEMO BROADCAST" : "LIVE BROADCAST"}</span></header>
+    <header className="mv-header radio-mv-header"><span>{radioStation} 90.0</span><b>{radioShow}</b><span>{isDemo ? showDevelopmentControls && "DEMO BROADCAST" : "LIVE BROADCAST"}</span></header>
     <div className={`radio-play-meter${playing ? " is-playing" : ""}`} aria-label={playing ? "再生中" : "停止中"}><i /><i /><i /><i /><i /></div>
     <main className="mv-center">
       <div className={`mv-title-card${hasStarted || ended ? " is-hidden" : ""}`} aria-hidden={hasStarted || ended}><p>{radioStation} · NOW PLAYING</p><h1>{source.title}</h1><span>{radioDj}から、あなたへの一曲です</span></div>
-      {!ended && activeCue && <div className="mv-caption" aria-live="polite"><span>{activeCue.section}{activeCue.synced ? " · SYNCED" : " · DEMO TIMING"}</span><strong>{activeCue.text}</strong></div>}
-      {ended && <p className="radio-signoff" role="status">{djSignoff(data.answers.nickname, source.title)}</p>}
+      {!ended && activeCue && <div className="mv-caption" aria-live="polite">{showDevelopmentControls && <span>{activeCue.section}{activeCue.synced ? " · SYNCED" : " · DEMO TIMING"}</span>}<strong>{activeCue.text}</strong></div>}
     </main>
+    {ended && <DjDialogue className="radio-signoff" line={signoffText || djSignoff(data.answers.nickname)} />}
     <footer className="mv-controls">
       {!ended && <button className="mv-play" onClick={toggle} aria-label={playing ? "一時停止" : "再生"}>{playing ? "Ⅱ" : "▶"}</button>}
       <div className="mv-progress"><progress aria-label="再生位置" max={duration} value={ended ? duration : currentTime} /><span>残り {Math.floor(remaining / 60)}:{String(Math.floor(remaining % 60)).padStart(2, "0")}</span></div>
-      {process.env.NODE_ENV === "development" && <small>再生（開発用） {audioError ? "失敗" : ended ? "終了" : playing ? "再生中" : hasStarted ? "一時停止中" : "開始待ち"}</small>}
+      {showDevelopmentControls && <small>再生（開発用） {audioError ? "失敗" : ended ? "終了" : playing ? "再生中" : hasStarted ? "一時停止中" : "開始待ち"}</small>}
       <button className="mv-end" onClick={finish}>最初に戻る</button>
     </footer>
-    <audio ref={audio} src={ended ? undefined : source.audioUrl} preload="metadata" onLoadedMetadata={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 90)} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onPlay={() => { setAudioError(""); setHasStarted(true); setPlaying(true); }} onPause={() => setPlaying(false)} onEnded={completePlayback} onError={() => { setPlaying(false); setAudioError("音源を届けられませんでした。もう一度、放送をつなぎ直してください。"); }} />
+    <audio ref={audio} src={ended ? undefined : source.audioUrl} preload="metadata" onLoadedMetadata={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 90)} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onPlay={() => { setAudioError(""); setHasStarted(true); setPlaying(true); prepareSignoff(); }} onPause={() => setPlaying(false)} onEnded={completePlayback} onError={() => { setPlaying(false); setAudioError("音源を届けられませんでした。もう一度、放送をつなぎ直してください。"); }} />
     <audio ref={signoffAudio} />
     {!ended && audioError && <p className="mv-error" role="alert">{audioError}<button onClick={retryAudio}>もう一度つなぐ</button></p>}
     {ended && (isDemo || sungLines.length > 0) && <details className="mv-details"><summary>歌詞を見る</summary><div>{isDemo ? sections.map((section, index) => <section key={`${section.name}-${index}`}><b>{section.name}</b><p>{section.lines.join("\n")}</p></section>) : <p>{sungLines.join("\n")}</p>}</div></details>}

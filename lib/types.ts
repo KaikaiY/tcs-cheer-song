@@ -1,3 +1,4 @@
+import type { DjVoice } from "./dj-voice";
 import type { SongMaterial } from "./song-material";
 
 export type Style = "male_cheer_squad" | "female_idol";
@@ -72,6 +73,7 @@ export type Session = {
   conversation: ConversationMessage[];
   songMaterial?: SongMaterial;
   memoryInterviewStep?: number;
+  djVoice?: DjVoice;
   profile?: SongProfile;
   result?: Result;
   musicJob?: MusicJob;

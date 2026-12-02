@@ -7,6 +7,7 @@ import {
   useCallback,
   useRef,
 } from "react";
+import { isDjVoice } from "@/lib/dj-voice";
 import { musicConfirmationStep } from "@/lib/memory-interview";
 import { usePathname } from "next/navigation";
 import { emptyAnswers, questions } from "@/lib/questions";
@@ -65,6 +66,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
                   ? value.questionIndex
                   : 0,
               songMaterial: parseSongMaterial(value.songMaterial),
+              djVoice: isDjVoice(value.djVoice) ? value.djVoice : undefined,
               memoryInterviewStep: typeof value.memoryInterviewStep === "number" && Number.isInteger(value.memoryInterviewStep) && value.memoryInterviewStep >= 0 ? Math.min(value.memoryInterviewStep, musicConfirmationStep) : undefined,
               completedPlaybackId: typeof value.completedPlaybackId === "string" ? value.completedPlaybackId : undefined,
               conversation: Array.isArray(value.conversation)

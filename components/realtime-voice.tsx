@@ -2,13 +2,14 @@
 import { formatRadioCaption, radioDjReading, radioShow, radioStationReading } from "@/lib/radio-brand";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { microphoneInstruction, songIntroduction, waitingConversation, waitingOpening, yellowBirdInstructions, yellowBirdLanguage, yellowBirdTone } from "@/lib/prompts/dj-yellow-bird";
-import { connectRealtimeCall, takeRealtimeCall } from "@/lib/realtime-call";
+import { connectRealtimeCall, realtimeEntryError, takeRealtimeCall } from "@/lib/realtime-call";
 import { interviewInstruction } from "@/lib/memory-interview";
+import type { DjVoice } from "@/lib/dj-voice";
 import type { Style } from "@/lib/types";
 
-type Props = { style: Style; nickname?: string; phase?: "interview" | "waiting"; autoStart?: boolean; guidance?: "create" | "ready"; onIntroductionEnded?: () => void; onIntroductionProgress?: (stage: "requested" | "speaking" | "interrupted") => void; onIntroductionUnavailable?: () => void; onSpeakingChange?: (speaking: boolean) => void; onListeningChange?: (listening: boolean) => void; onTranscript: (role: "user" | "assistant", text: string) => string | void; interviewStep?: number; onLiveTranscript: (role: "user" | "assistant", text: string, final: boolean) => void };
+type Props = { style: Style; voice?: DjVoice; nickname?: string; phase?: "interview" | "waiting"; autoStart?: boolean; guidance?: "create" | "ready"; onIntroductionEnded?: () => void; onIntroductionProgress?: (stage: "requested" | "speaking" | "interrupted") => void; onIntroductionUnavailable?: () => void; onSpeakingChange?: (speaking: boolean) => void; onListeningChange?: (listening: boolean) => void; onTranscript: (role: "user" | "assistant", text: string) => string | void; interviewStep?: number; onLiveTranscript: (role: "user" | "assistant", text: string, final: boolean) => void };
 
-export function RealtimeVoice({ style, nickname, phase = "interview", autoStart = false, guidance, onIntroductionEnded, onIntroductionProgress, onIntroductionUnavailable, onSpeakingChange, onListeningChange, onTranscript, onLiveTranscript, interviewStep = 0 }: Props) {
+export function RealtimeVoice({ style, voice, nickname, phase = "interview", autoStart = false, guidance, onIntroductionEnded, onIntroductionProgress, onIntroductionUnavailable, onSpeakingChange, onListeningChange, onTranscript, onLiveTranscript, interviewStep = 0 }: Props) {
   const [state, setState] = useState<"idle" | "connecting" | "live" | "error">("idle");
   const [message, setMessage] = useState("");
   const [micOn, setMicOn] = useState(false);
@@ -154,7 +155,7 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
       const now = Date.now();
       const quietTime = guidance === "ready" ? 1200 : 900;
       if (micHold.current !== null || generating || playing || now < transcriptPendingUntil.current || now - Math.max(changed, guidance === "ready" ? readySince : 0) < quietTime) return;
-      const text = guidance === "create" ? waitingOpening : songIntroduction;
+      const text = guidance === "create" ? waitingOpening : songIntroduction(nickname ?? "");
       spokenGuidance.current = guidance;
       if (guidance === "ready") {
         introductionSentAt = Date.now();
@@ -168,7 +169,7 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
       } }));
     }, 150);
     return () => window.clearInterval(timer);
-  }, [guidance, onIntroductionUnavailable, state]);
+  }, [guidance, nickname, onIntroductionUnavailable, state]);
 
   async function start() {
     if (attempt.current || callRef.current) return;
@@ -177,7 +178,7 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
     setState("connecting"); setMessage("");
     try {
       const call = (autoStart ? takeRealtimeCall() : undefined) ?? await connectRealtimeCall(
-        { style, phase, nickname },
+        { style, phase, nickname, voice },
         AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]),
       );
       if (controller.signal.aborted || attempt.current !== controller) { call.close(); return; }
@@ -338,11 +339,11 @@ export function RealtimeVoice({ style, nickname, phase = "interview", autoStart 
       setMicOn(false);
       setState("live");
 
-    } catch {
+    } catch (cause) {
       if (controller.signal.aborted) return;
       release();
       setState("error");
-      setMessage("スタジオに入れませんでした。マイクの許可を確認してください。");
+      setMessage(realtimeEntryError(cause));
     } finally {
       if (attempt.current === controller) attempt.current = null;
     }

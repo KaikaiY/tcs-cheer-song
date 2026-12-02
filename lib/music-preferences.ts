@@ -15,11 +15,42 @@ export const musicPreferenceFields = {
 type Field = keyof typeof musicPreferenceFields;
 export const musicPreferenceKeys = Object.keys(musicPreferenceFields) as Field[];
 
+export function isVocalGender(value: unknown): value is VocalGender {
+  return value === "male" || value === "female";
+}
+
+function genderIn(value: string): VocalGender | undefined {
+  const female = /女性|女声|女の人/u.test(value);
+  const male = /男性|男声|男の人/u.test(value);
+  return female !== male && !/以外|なし|ではなく|じゃなく|の方ではない|苦手|避け|不要/u.test(value)
+    ? female ? "female" : "male"
+    : undefined;
+}
+
+function spokenVocalGender(conversation: ConversationMessage[]) {
+  for (let index = conversation.length - 1; index >= 0; index--) {
+    const turn = conversation[index];
+    if (turn.role !== "user") continue;
+    const text = turn.text.normalize("NFKC");
+    const question = conversation[index - 1];
+    const discussingVoice = question?.role === "assistant" && /歌声|ボーカル|歌い手|男性.*女性|女性.*男性/u.test(question.text);
+    if (/^(?:曲調全体|曲調は全部|曲調はすべて|全部|すべて)[はも、\s]*(?:おまかせ|お任せ)/u.test(text)) return null;
+    if (discussingVoice && /^(?:歌声|ボーカル)?(?:は)?[、\s]*(?:おまかせ|お任せ|どちらでも)/u.test(text)) return null;
+    if (/(?:歌声|ボーカル|歌い手)[はも、\s]*(?:おまかせ|お任せ|どちらでも)/u.test(text)) return null;
+    const correction = text.match(/(?:女性|男性)(?:の(?:歌声|ボーカル|声))?(?:ではなく|じゃなくて?|ではなくて)[、\s]*((?:女性|男性)(?:の(?:歌声|ボーカル|声))?)/u);
+    if (correction) return genderIn(correction[1]);
+    if (genderIn(text) && (discussingVoice || /(?:女性|男性)の(?:歌声|ボーカル|声で)|(?:歌声|ボーカル|歌い手)[はを、\s]*(?:女性|男性)|^(?:(?:女性|男性)(?:で(?:お願いします|頼みます)|がいい(?:です)?)|やっぱり[、\s]*(?:女性|男性)で)[。！!\s]*$/u.test(text))) {
+      return genderIn(text);
+    }
+  }
+}
+
 export function readMusicPreferences(
   value: unknown,
   conversation: ConversationMessage[],
   status: unknown,
   delegated: boolean,
+  override?: VocalGender,
 ) {
   const fields = musicPreferenceKeys.map((key) => {
     const field = isRecord(value) ? value[key] : undefined;
@@ -28,24 +59,28 @@ export function readMusicPreferences(
     const accepted = Boolean(hint && wasSpokenInConversation(conversation, evidence));
     return { key, hint, evidence, accepted };
   });
-  const hints = [...new Set(fields.filter(({ key, accepted }) => key !== "reference" && accepted).map(({ hint }) => hint))];
+  const voice = fields.find(({ key, accepted }) => key === "voice" && accepted);
+  const spoken = spokenVocalGender(conversation);
+  const vocalGender = override ?? (delegated || spoken === null ? undefined : spoken ?? genderIn(voice?.hint ?? ""));
+  const voiceLabel = vocalGender === "female" ? "女性ボーカル" : "男性ボーカル";
+  const hints = [...new Set(fields.flatMap(({ key, hint, accepted }) => {
+    if (!accepted || key === "reference" || delegated) return [];
+    if (key !== "voice") return [hint];
+    if (spoken === null && !override) return [];
+    const extractedGender = genderIn(hint);
+    return vocalGender && extractedGender && extractedGender !== vocalGender ? [] : [hint];
+  }))];
+  if (vocalGender) hints.unshift(voiceLabel);
   const separator = "、";
   let preference = hints.join(separator);
   if (preference.length > 100) {
     const cap = Math.floor((100 - (hints.length - 1) * separator.length) / hints.length);
     preference = hints.map((hint) => hint.slice(0, cap)).join(separator);
   }
-  const voice = fields.find(({ key, accepted }) => key === "voice" && accepted);
-  const voiceHint = voice?.hint ?? "";
-  const female = /女性|女声|女の人/u.test(voiceHint);
-  const male = /男性|男声|男の人/u.test(voiceHint);
-  const vocalGender: VocalGender | undefined = !delegated && !/以外|なし|ではなく|じゃなく/u.test(voiceHint) && female !== male
-    ? female ? "female" : "male"
-    : undefined;
   return {
     fields,
     vocalGender,
-    preference: (delegated ? "おまかせ" : preference || (status === "default" ? "おまかせ" : "")) || undefined,
+    preference: (preference || (delegated || status === "default" ? "おまかせ" : "")) || undefined,
   };
 }
 

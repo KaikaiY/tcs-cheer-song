@@ -19,6 +19,8 @@ const files = [
   "lib/questions.ts",
   "lib/radio-name.ts",
   "lib/radio-brand.ts",
+  "lib/dj-signoff.ts",
+  "lib/prompts/dj-yellow-bird.ts",
   "lib/song-material.ts",
   "lib/talk.ts",
   "lib/providers/mock-brief.ts",

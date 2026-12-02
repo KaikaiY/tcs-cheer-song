@@ -1,17 +1,20 @@
 "use client";
+import { showDevelopmentControls } from "@/lib/development-controls";
 import { formatRadioCaption, radioDj, radioShow, radioStation } from "@/lib/radio-brand";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Guard, Stage } from "@/components/shell";
 import { RealtimeVoice } from "@/components/realtime-voice";
+import { DjDialogue } from "@/components/dj-dialogue";
 import { DjStage } from "@/components/dj-stage";
 import { interviewInstruction, isMusicConfirmation, musicConfirmationStep, nextInterviewStep } from "@/lib/memory-interview";
 import { isMeaningfulRadioTurn } from "@/lib/radio-name";
-import { musicPreferenceFields, musicPreferenceKeys, type MusicPreferenceDiagnostics } from "@/lib/music-preferences";
+import { isVocalGender, musicPreferenceFields, musicPreferenceKeys, type MusicPreferenceDiagnostics } from "@/lib/music-preferences";
+import { songIntroductionLine } from "@/lib/prompts/dj-yellow-bird";
 import { deriveStage } from "@/lib/stage";
 import { DemoVoice } from "@/components/demo-voice";
 import { useSession } from "@/components/session";
-import { isSongWithdrawal, memoryMaterialConversation, parseSongMaterial, type SongMaterial } from "@/lib/song-material";
+import { isSongWithdrawal, memoryMaterialConversation, parseSongMaterial, songMaterialTimeoutMs, type SongMaterial, type VocalGender } from "@/lib/song-material";
 import { demoResult } from "@/lib/demo";
 import { saveGeneratedMusic } from "@/lib/music-runtime";
 import { isRecord } from "@/lib/validation";
@@ -30,20 +33,26 @@ function TalkInterview() {
   const [summarizing, setSummarizing] = useState(false);
   const [checkingMaterial, setCheckingMaterial] = useState(false);
   const [materialCheck, setMaterialCheck] = useState("発言待ち");
+  const [vocalChoice, setVocalChoice] = useState<VocalGender>();
+  const [storyDiagnostics, setStoryDiagnostics] = useState<SongMaterial>();
   const [musicDiagnostics, setMusicDiagnostics] = useState<MusicPreferenceDiagnostics>();
   const [materialIssue, setMaterialIssue] = useState<"story" | "music" | "request">();
   const [pollFailure, setPollFailure] = useState(false);
+  const [pollAttempt, setPollAttempt] = useState(0);
   const [introductionProgress, setIntroductionProgress] = useState<"requested" | "speaking" | "interrupted">();
   const introductionLabel = introductionProgress === "speaking" ? "DJが紹介中" : introductionProgress === "requested" ? "DJの発話開始待ち" : introductionProgress === "interrupted" ? "中断後の会話の区切り待ち" : "会話の区切り待ち";
   const [djSpeaking, setDjSpeaking] = useState(false);
   const [djListening, setDjListening] = useState(false);
+  const backgroundMusic = useRef<HTMLAudioElement>(null);
   const [caption, setCaption] = useState<{ role: "user" | "assistant"; text: string; final: boolean } | null>(null);
   const [error, setError] = useState("");
   const [jobConnectionLost, setJobConnectionLost] = useState(false);
   const [job, setJob] = useState(data.musicJob);
   const jobStartLock = useRef(Boolean(data.musicJob));
   const selection = useRef<AbortController | null>(null);
-  const confirmedConversation = useRef<ConversationMessage[] | undefined>(undefined);
+  const backgroundSelection = useRef<AbortController | null>(null);
+  const pendingBackgroundHistory = useRef<ConversationMessage[] | undefined>(undefined);
+  const [recoveredMaterial, setRecoveredMaterial] = useState<SongMaterial>();
   const storyDraft = useRef<SongMaterial | undefined>(undefined);
   const jobRequest = useRef<AbortController | null>(null);
   const pendingJobId = useRef<string | undefined>(undefined);
@@ -55,8 +64,32 @@ function TalkInterview() {
   const transferredAudio = useRef<string | undefined>(undefined);
   useEffect(() => () => {
     selection.current?.abort();
+    backgroundSelection.current?.abort();
+    pendingBackgroundHistory.current = undefined;
     jobRequest.current?.abort();
   }, []);
+  useLayoutEffect(() => {
+    const player = backgroundMusic.current;
+    if (player) player.volume = djSpeaking || djListening ? 0.04 : 0.1;
+  }, [djSpeaking, djListening]);
+
+  useEffect(() => {
+    const player = backgroundMusic.current;
+    if (!player) return;
+    const play = () => {
+      if (player.paused && !transferredAudio.current) void player.play().catch(() => undefined);
+    };
+    play();
+    // A restored conversation can need a fresh gesture to start audible media.
+    document.addEventListener("pointerdown", play);
+    document.addEventListener("keydown", play);
+    return () => {
+      document.removeEventListener("pointerdown", play);
+      document.removeEventListener("keydown", play);
+      player.pause();
+    };
+  }, []);
+
   const style = data.style as Style;
   const isDemo = data.mode === "demo";
   const nickname = data.answers.nickname.trim();
@@ -72,6 +105,9 @@ function TalkInterview() {
   async function composeProfile(material: SongMaterial) {
     if (jobStartLock.current) return;
     jobStartLock.current = true;
+    backgroundSelection.current?.abort();
+    backgroundSelection.current = null;
+    pendingBackgroundHistory.current = undefined;
     const controller = new AbortController();
     jobRequest.current = controller;
     setSummarizing(true); setError(""); setMaterialIssue(undefined);
@@ -145,11 +181,14 @@ function TalkInterview() {
       if (polling) return;
       polling = true;
       try {
-        const response = await fetch(`/api/music-jobs/${job.id}`, { signal: controller.signal });
+        const response = await fetch(`/api/music-jobs/${job.id}`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6_000)]),
+        });
         const next: unknown = await response.json();
         if (controller.signal.aborted || abandonedJob.current === job.id) return;
-        setPollFailure(!response.ok);
-        if (response.ok && isRecord(next) && typeof next.status === "string") {
+        if (response.ok && isRecord(next) && next.id === job.id &&
+          ["preparing", "generating", "ready", "failed"].includes(String(next.status))) {
+          setPollFailure(false);
           const typed = next as typeof job;
           setJob(typed);
           update({ musicJob: typed, profile: typed.profile, result: typed.result });
@@ -162,6 +201,9 @@ function TalkInterview() {
           setJob(failed);
           update({ musicJob: failed });
           setJobConnectionLost(true);
+          setPollFailure(false);
+        } else {
+          setPollFailure(true);
         }
       } catch {
         if (!controller.signal.aborted) setPollFailure(true);
@@ -173,7 +215,7 @@ function TalkInterview() {
       window.clearInterval(timer);
       controller.abort();
     };
-  }, [isDemo, job, update]);
+  }, [isDemo, job, pollAttempt, update]);
 
   const readyJob = job?.status === "ready" ? job : undefined;
   const audioPath = readyJob && (isDemo
@@ -223,6 +265,7 @@ function TalkInterview() {
   const playable = Boolean(readyJob && preparedAudio?.id === readyJob.id);
   const openResult = useCallback(() => {
     if (!readyJob?.result || !preparedAudio || preparedAudio.id !== readyJob.id || abandonedJob.current === readyJob.id || transferredAudio.current) return;
+    backgroundMusic.current?.pause();
     transferredAudio.current = preparedAudio.url;
     saveGeneratedMusic({ audioUrl: preparedAudio.url, title: readyJob.title || (isDemo ? "TCS フルスロットル！" : "あなたのための一曲"), lyrics: readyJob.lyrics || null, visualSync: readyJob.visualSync || null, wordTimestamps: readyJob.wordTimestamps || null });
     update({ profile: readyJob.profile, result: readyJob.result, musicJob: readyJob });
@@ -231,9 +274,16 @@ function TalkInterview() {
 
   useEffect(() => {
     if (!isDemo || !playable) return;
-    const timer = window.setTimeout(openResult, 2400);
+    const timer = window.setTimeout(openResult, 5500);
     return () => window.clearTimeout(timer);
   }, [isDemo, openResult, playable]);
+
+  const playableJobId = playable ? readyJob?.id : undefined;
+  useEffect(() => {
+    if (isDemo || !playableJobId) return;
+    const timer = window.setTimeout(showVoiceFallback, 15_000);
+    return () => window.clearTimeout(timer);
+  }, [isDemo, playableJobId, showVoiceFallback]);
 
   async function retryMusic() {
     if (!job) return;
@@ -276,12 +326,17 @@ function TalkInterview() {
       abandonedJob.current = job?.id;
       selection.current?.abort();
       selection.current = null;
+      backgroundSelection.current?.abort();
+      backgroundSelection.current = null;
+      pendingBackgroundHistory.current = undefined;
       setCheckingMaterial(false);
       pendingJobId.current = undefined;
-      confirmedConversation.current = undefined;
+      setRecoveredMaterial(undefined);
+      setVocalChoice(undefined);
       storyDraft.current = undefined;
       jobRequest.current?.abort();
       setMaterialCheck("題材を取り消しました");
+      setStoryDiagnostics(undefined);
       setMusicDiagnostics(undefined);
       interviewStep.current = 0;
       setMaterialIssue(undefined);
@@ -296,75 +351,110 @@ function TalkInterview() {
     }
     if (jobStartLock.current) return;
     const step = interviewStep.current;
+    const confirming = isMusicConfirmation(text);
+    const supplement = !confirming && isMeaningfulRadioTurn(text) && !/^(?:どうも)?ありがとう(?:ございます)?[。！!\s]*$/u.test(text);
+    if (step >= musicConfirmationStep && supplement) setRecoveredMaterial(undefined);
+
     if (selection.current) {
+      if (step >= musicConfirmationStep && supplement) {
+        selection.current.abort();
+        selection.current = null;
+        void checkMaterial(conversation, "review");
+      }
       return "「少し待っててね」と一言返す。曲の題材や曲調には触れない。";
     }
-    if (step >= musicConfirmationStep && isMusicConfirmation(text) && materialIssue !== "story") {
+    if (step >= musicConfirmationStep && supplement && materialIssue) {
+      void checkMaterial(conversation, "review");
+      return "補足を受け取ったことだけ伝える。「ありがとう、今の話も確認するね」と一言返す。曲の題材や曲調には触れない。";
+    }
+    if (step >= musicConfirmationStep && confirming && materialIssue !== "story") {
       confirmInterview(conversation);
       return "「ありがとう、少し待っててね」と一言返す。曲の題材や曲調、歌詞などは言わない。";
     }
-    if (isMeaningfulRadioTurn(text)) {
-      setMaterialIssue(undefined);
-      if (step < musicConfirmationStep) {
-        interviewStep.current = nextInterviewStep(step, text);
-        update({ memoryInterviewStep: interviewStep.current });
-      }
+    if (step < musicConfirmationStep && isMeaningfulRadioTurn(text)) {
+      interviewStep.current = nextInterviewStep(step, text);
+      update({ memoryInterviewStep: interviewStep.current });
     }
-    if (step >= musicConfirmationStep && materialIssue === "story") {
-      return "「話してくれてありがとう。この内容で曲を作ってもいい？」とだけ確認する。思い出や曲調は言い直さない。";
-    }
+    if (supplement) void checkMaterial(conversation, "background");
+    if (materialIssue === "story") return "思い出の中で具体的に何があったか、一つだけ聞く。曲の制作は始めない。";
     return interviewInstruction(interviewStep.current);
   }
 
   function confirmInterview(history: ConversationMessage[]) {
-    confirmedConversation.current = history;
-    void checkMaterial(history);
+    if (selection.current || jobStartLock.current) return;
+    if (recoveredMaterial) void composeProfile(recoveredMaterial);
+    else void checkMaterial(history, "start");
   }
 
-  async function checkMaterial(history: ConversationMessage[]) {
+  async function checkMaterial(history: ConversationMessage[], mode: "background" | "review" | "start") {
     if (jobStartLock.current || selection.current) return;
+    const background = mode === "background";
+    if (background && backgroundSelection.current) {
+      pendingBackgroundHistory.current = history;
+      return;
+    }
+    if (!background) {
+      backgroundSelection.current?.abort();
+      backgroundSelection.current = null;
+      pendingBackgroundHistory.current = undefined;
+    }
     const withdrawal = history.findLastIndex(({ role, text }) => role === "user" && isSongWithdrawal(text));
     const recent = history.slice(withdrawal + 1);
     const lastAnswer = recent.findLastIndex(({ role }) => role === "user");
     if (lastAnswer < 0) return;
     const conversation = recent.slice(0, lastAnswer + 1);
     const controller = new AbortController();
-    selection.current = controller;
-    setCheckingMaterial(true);
-    setMaterialCheck("本人の発言を判定中");
-    setMusicDiagnostics(undefined);
-    setMaterialIssue(undefined);
-    setError("");
+    const activeSelection = background ? backgroundSelection : selection;
+    activeSelection.current = controller;
+    setMaterialCheck(background ? "会話を続けながら確認中" : "本人の発言を判定中");
+    if (!background) {
+      setCheckingMaterial(true);
+      setMaterialIssue(undefined);
+      setError("");
+    }
     try {
       const response = await fetch("/api/talk", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ songConversation: memoryMaterialConversation(conversation), storyDraft: storyDraft.current }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22_000)]),
+        body: JSON.stringify({ songConversation: memoryMaterialConversation(conversation), storyDraft: storyDraft.current, vocalGender: vocalChoice }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(songMaterialTimeoutMs + 3_000)]),
       });
       const value: unknown = await response.json();
       if (controller.signal.aborted || jobStartLock.current) return;
       if (!response.ok || !isRecord(value) || !("material" in value)) {
-        setMaterialCheck(`題材判定の応答エラー（HTTP ${response.status}）`);
-        setMaterialIssue("request");
-        setError(isError(value) ? value.error : "");
+        const requestId = isRecord(value) && typeof value.requestId === "string" ? value.requestId : "";
+        setMaterialCheck(`題材判定の応答エラー（HTTP ${response.status}）${requestId ? ` 照会ID ${requestId}` : ""}`);
+        if (!background) {
+          setMaterialIssue("request");
+          setError(isError(value) ? value.error : "");
+        }
         return;
       }
-      if (process.env.NODE_ENV === "development" && isRecord(value.music) && Array.isArray(value.music.fields)) {
+      if (showDevelopmentControls && isRecord(value.music) && Array.isArray(value.music.fields)) {
         setMusicDiagnostics(value.music as MusicPreferenceDiagnostics);
       }
       const material = parseSongMaterial(value.material);
-      storyDraft.current = parseSongMaterial(value.storyDraft) ?? material;
-      if (!material?.musicPreference) setMaterialIssue(value.waitingFor === "music" ? "music" : "story");
+      storyDraft.current = parseSongMaterial(value.storyDraft) ?? material ?? (value.discardPreviousStory === true ? undefined : storyDraft.current);
+      if (showDevelopmentControls) setStoryDiagnostics(storyDraft.current);
+      if (!background && !material?.musicPreference) setMaterialIssue(value.waitingFor === "music" ? "music" : "story");
       setMaterialCheck(material?.musicPreference ? "題材と曲調が揃いました" : value.waitingFor === "music" ? "曲調を聞き取り中" : "題材または具体的な場面を聞き取り中");
-      if (material?.musicPreference) void composeProfile(material);
+      if (material?.musicPreference) {
+        if (mode === "start") void composeProfile(material);
+        if (mode === "review") setRecoveredMaterial(material);
+      }
     } catch {
       if (!controller.signal.aborted) {
         setMaterialCheck("題材判定の通信エラーまたはタイムアウト");
-        setMaterialIssue("request");
+        if (!background) setMaterialIssue("request");
       }
     } finally {
-      if (selection.current === controller) {
-        selection.current = null;
-        setCheckingMaterial(false);
+      if (activeSelection.current === controller) {
+        activeSelection.current = null;
+        if (background) {
+          const pending = pendingBackgroundHistory.current;
+          pendingBackgroundHistory.current = undefined;
+          if (!controller.signal.aborted && pending) void checkMaterial(pending, "background");
+        } else {
+          setCheckingMaterial(false);
+        }
       }
     }
   }
@@ -383,15 +473,16 @@ function TalkInterview() {
   const guidance = playable ? "ready" : job && job.status !== "failed" ? "create" : undefined;
 
   const canConfirm = !isDemo && !job && (data.memoryInterviewStep ?? 0) >= musicConfirmationStep
-    && !checkingMaterial && !summarizing && !materialIssue && !(error && data.songMaterial);
-  const vocalGender = data.songMaterial ? data.songMaterial.vocalGender : musicDiagnostics?.vocalGender;
+    && !checkingMaterial && !summarizing && (!materialIssue || (materialIssue === "music" && vocalChoice))
+    && !(error && data.songMaterial);
+  const vocalGender = data.songMaterial ? data.songMaterial.vocalGender : vocalChoice ?? musicDiagnostics?.vocalGender;
   const assistantIsSpeaking = caption?.role === "assistant";
   const demoIntroduction = isDemo && playable;
-  const readyLine = `${nickname ? nickname + "さん。" : ""}あなたのための一曲をお届けします。`;
-  const line = demoIntroduction ? `さて、${nickname || "リスナー"}さん。ここで一曲。${readyLine}` : assistantIsSpeaking ? caption.text : formatRadioCaption(latestAssistant?.text ?? "");
+  const line = demoIntroduction ? songIntroductionLine(nickname) : assistantIsSpeaking ? caption.text : formatRadioCaption(latestAssistant?.text ?? "");
 
   return <Stage minimal>
     <section className={`vn-scene radio-dj ${style}`}>
+      <audio ref={backgroundMusic} src="/sounds/Aile_Station_Jingle_2026-11-21T063809.mp3" loop preload="auto" />
       <div className="radio-dj-background" aria-hidden="true" />
       <DjStage stage={deriveStage({ screen: "talk", jobStatus: job?.status })} speaking={isDemo ? demoIntroduction || (assistantIsSpeaking && !caption.final) : djSpeaking} listening={djListening} />
       <div className="vn-vignette" aria-hidden="true" />
@@ -399,39 +490,54 @@ function TalkInterview() {
       <div className="dj-bird-placeholder" aria-label="仮の鳥型DJシルエット"><i /><b /><em /></div>
       <div className="radio-on-air" aria-hidden="true"><b>ON AIR</b><span>STUDIO</span></div>
       <div className="vn-topline"><span>{radioStation} · {radioShow}</span><span>あなたの思い出を音楽に</span></div>
-      <div className="vn-dialogue">
-        <div className="vn-nameplate assistant"><span>{radioDj}</span><small>{radioShow} · ON AIR</small></div>
-        <p className="vn-line" aria-live="polite">{line}</p>
+      <DjDialogue line={line}>
         <div className="vn-controls">
-          {isDemo ? <DemoVoice autoStart={!job} nickname={nickname} onComplete={continueDemo} onTranscript={saveTranscript} onLiveTranscript={updateCaption} /> : <RealtimeVoice onListeningChange={setDjListening} interviewStep={data.memoryInterviewStep} onSpeakingChange={setDjSpeaking} style={style} nickname={nickname} phase={job ? "waiting" : "interview"} autoStart guidance={guidance} onIntroductionEnded={openResult} onIntroductionProgress={process.env.NODE_ENV === "development" ? setIntroductionProgress : undefined} onIntroductionUnavailable={showVoiceFallback} onTranscript={saveTranscript} onLiveTranscript={updateCaption} />}
+          {isDemo ? <DemoVoice autoStart={!job} nickname={nickname} onComplete={continueDemo} onTranscript={saveTranscript} onLiveTranscript={updateCaption} /> : <RealtimeVoice voice={data.djVoice} onListeningChange={setDjListening} interviewStep={data.memoryInterviewStep} onSpeakingChange={setDjSpeaking} style={style} nickname={nickname} phase={job ? "waiting" : "interview"} autoStart guidance={guidance} onIntroductionEnded={openResult} onIntroductionProgress={showDevelopmentControls ? setIntroductionProgress : undefined} onIntroductionUnavailable={showVoiceFallback} onTranscript={saveTranscript} onLiveTranscript={updateCaption} />}
+          {(canConfirm || (!job && materialIssue === "music")) && <label>曲のボーカル <select value={vocalChoice ?? ""} onChange={(event) => {
+            setVocalChoice(isVocalGender(event.target.value) ? event.target.value : undefined);
+            setRecoveredMaterial(undefined);
+          }}>
+            <option value="">会話で伝えた希望を使う</option>
+            <option value="female">女性</option>
+            <option value="male">男性</option>
+          </select></label>}
           {canConfirm && <button type="button" className="vn-finish" onClick={() => confirmInterview(conversationRef.current)}>この内容で曲を作る</button>}
           {playable && voiceFallback && <button className="vn-finish" onClick={openResult}>今夜の一曲を聴く　→</button>}
         </div>
         {!job && !nickname && <label className="nickname-check">呼び名の聞き取り確認・修正<input value={data.answers.nickname} onChange={(event) => correctNickname(event.target.value)} placeholder="例：かいかい" maxLength={24} /></label>}
-        {isDemo && !job && <label className="mock-control">モック検証用<select value={data.mockScenario || "quick"} onChange={(event) => update({ mockScenario: event.target.value as MockScenario })}>{(Object.keys(mockLabels) as MockScenario[]).map((scenario) => <option key={scenario} value={scenario}>{mockLabels[scenario]}</option>)}</select></label>}
+        {showDevelopmentControls && isDemo && !job && <label className="mock-control">モック検証用<select value={data.mockScenario || "quick"} onChange={(event) => update({ mockScenario: event.target.value as MockScenario })}>{(Object.keys(mockLabels) as MockScenario[]).map((scenario) => <option key={scenario} value={scenario}>{mockLabels[scenario]}</option>)}</select></label>}
         {checkingMaterial && <p role="status">思い出と曲調を確認しています…</p>}
+        {canConfirm && recoveredMaterial && <p role="status">補足を反映しました。「お願いします」と話すか、「この内容で曲を作る」を押してください。</p>}
         {summarizing && !job && !isDemo && <p role="status">楽曲制作を開始しています…</p>}
+        {pollFailure && (job?.status === "preparing" || job?.status === "generating") && (
+          <div className="inline-error" role="status">
+            <p>曲の進み具合を取得できませんでした。同じ曲の状況を確認し直しています。</p>
+            <button type="button" className="vn-finish" onClick={() => setPollAttempt((attempt) => attempt + 1)}>曲の状況を確認する</button>
+          </div>
+        )}
         {materialIssue && !job && <p className="inline-error" role="alert">
           {materialIssue === "story"
             ? "思い出の場面を読み取れませんでした。心に残っている場面や、そこで何があったかをマイクで一言聞かせてください。"
             : materialIssue === "music"
-              ? "曲調の希望を読み取れませんでした。希望をもう一度話すか、「おまかせ」と伝えてください。"
-              : "会話の読み取りに失敗しました。"}
-          <button className="vn-finish" onClick={() => { if (confirmedConversation.current) void checkMaterial(confirmedConversation.current); }}>この会話をもう一度読み取る</button>
+              ? "曲調の希望を読み取れませんでした。希望をもう一度話すか、「曲調はおまかせ」と伝えてください。"
+              : error || "会話の読み取りに失敗しました。"}
+          <button className="vn-finish" onClick={() => void checkMaterial(conversationRef.current, "review")}>この会話をもう一度読み取る</button>
           {materialIssue === "music" && <button className="vn-finish" onClick={() => {
             if (storyDraft.current) void composeProfile({ ...storyDraft.current, musicPreference: "おまかせ" });
           }}>曲調はおまかせで作る</button>}
         </p>}
-        {error && <p className="inline-error" role="alert">{error}
+        {error && materialIssue !== "request" && <p className="inline-error" role="alert">{error}
           {readyJob && !playable && <button className="vn-finish" onClick={() => setAudioAttempt((value) => value + 1)}>もう一度読み込む</button>}
           {!job && data.songMaterial && <button className="vn-finish" onClick={restartLostJob}>もう一度つなぐ</button>}
         </p>}
         {job?.status === "failed" && <p className="inline-error" role="alert">{job.error || "曲の準備がうまくいきませんでした。"}<button className="vn-finish" onClick={retryMusic}>もう一度つなぐ</button>{jobConnectionLost && data.songMaterial && <button className="vn-finish" onClick={restartLostJob}>会話内容からもう一度準備する</button>}</p>}
-        {process.env.NODE_ENV === "development" && (
+        {showDevelopmentControls && (
           <details className="radio-diagnostics">
             <summary>進行状況（開発用）</summary>
             <ul>
               <li>題材判定 {materialCheck}</li>
+              <li>思い出の題材 {storyDiagnostics?.topic ?? "未取得"}</li>
+              <li>思い出の場面 {storyDiagnostics?.scene ?? "未取得"}</li>
               <li>曲調の取得状況
                 <ul>{musicPreferenceKeys.map((key) => {
                   const field = musicDiagnostics?.fields.find((item) => item.key === key);
@@ -447,11 +553,11 @@ function TalkInterview() {
             </ul>
           </details>
         )}
-        <details className="vn-history">
+        {showDevelopmentControls && <details className="vn-history">
           <summary>会話ログを見る <span>{messages.length}</span></summary>
           <div>{messages.map((message, index) => <p key={`${message.role}-${index}`} className={message.role}><b>{message.role === "assistant" ? radioDj : "あなた"}</b>{message.role === "assistant" ? formatRadioCaption(message.text) : message.text}</p>)}</div>
-        </details>
-      </div>
+        </details>}
+      </DjDialogue>
     </section>
   </Stage>;
 }

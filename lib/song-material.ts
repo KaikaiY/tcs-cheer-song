@@ -1,6 +1,8 @@
 import type { ConversationMessage } from "./types";
 import { isRecord } from "./validation";
 
+export const songMaterialTimeoutMs = 36_000;
+
 export type VocalGender = "female" | "male";
 
 export type SongMaterial = { topic: string; scene: string; sceneDetails?: string[]; musicPreference?: string; vocalGender?: VocalGender };
@@ -49,14 +51,31 @@ export function materialConversation(conversation: ConversationMessage[], draft?
   return conversation.filter((_, index) => retained.has(index));
 }
 
-/** Keep the opening interview even when a long discussion follows it. */
+// Reserve space for the surrounding JSON and any verified story draft.
 export function memoryMaterialConversation(conversation: ConversationMessage[]) {
-  const maxTurns = 30;
-  const storyTurns = 18;
-  const selected = conversation.length > maxTurns
-    ? [...conversation.slice(0, storyTurns), ...conversation.slice(-(maxTurns - storyTurns))]
-    : conversation;
-  return selected.map(({ role, text }) => ({ role, text: text.slice(0, 500) }));
+  const encoder = new TextEncoder();
+  const turns = conversation.map(({ role, text }) => ({ role, text: text.slice(0, 500) }));
+  const priority = turns.map((_, index) => index);
+  const keep = new Set<number>();
+  let budget = 56_000;
+
+  // Preserve the latest answer, then prioritize the visitor's own evidence.
+  // DJ questions use the remaining budget and are returned in chronological order.
+  const include = (index: number) => {
+    const bytes = encoder.encode(JSON.stringify(turns[index])).length + 1;
+    if (bytes <= budget) {
+      budget -= bytes;
+      keep.add(index);
+    }
+  };
+  if (turns.length) include(turns.length - 1);
+  for (const index of priority) {
+    if (!keep.has(index) && turns[index].role === "user") include(index);
+  }
+  for (const index of priority.reverse()) {
+    if (!keep.has(index)) include(index);
+  }
+  return turns.filter((_, index) => keep.has(index));
 }
 
 export function wasSpokenInConversation(conversation: ConversationMessage[], excerpt: unknown) {
