@@ -56,18 +56,21 @@ export function readMusicPreferences(
     const field = isRecord(value) ? value[key] : undefined;
     const hint = isRecord(field) && typeof field.hint === "string" ? field.hint.trim().slice(0, 60) : "";
     const evidence = isRecord(field) && typeof field.evidence === "string" ? field.evidence.trim().slice(0, 250) : "";
-    const accepted = Boolean(hint && wasSpokenInConversation(conversation, evidence));
-    return { key, hint, evidence, accepted };
+    const verified = wasSpokenInConversation(conversation, evidence);
+    const deferred = delegated || (verified && isRecord(field) && field.status === "delegated");
+    const accepted = Boolean(hint && verified && !deferred);
+    return { key, hint, evidence, accepted, deferred };
   });
-  const voice = fields.find(({ key, accepted }) => key === "voice" && accepted);
+  const voice = fields.find(({ key }) => key === "voice");
   const spoken = spokenVocalGender(conversation);
-  const vocalGender = override ?? (delegated || spoken === null ? undefined : spoken ?? genderIn(voice?.hint ?? ""));
+  const vocalGender = override ?? (delegated || voice?.deferred || spoken === null ? undefined : spoken ?? genderIn(voice?.accepted ? voice.hint : ""));
   const voiceLabel = vocalGender === "female" ? "女性ボーカル" : "男性ボーカル";
   const hints = [...new Set(fields.flatMap(({ key, hint, accepted }) => {
     if (!accepted || key === "reference" || delegated) return [];
     if (key !== "voice") return [hint];
     if (spoken === null && !override) return [];
     const extractedGender = genderIn(hint);
+    if (vocalGender && /^(?:女性|男性)(?:の?(?:歌声|ボーカル|声))?$/u.test(hint)) return [];
     return vocalGender && extractedGender && extractedGender !== vocalGender ? [] : [hint];
   }))];
   if (vocalGender) hints.unshift(voiceLabel);

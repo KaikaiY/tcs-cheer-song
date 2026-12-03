@@ -130,7 +130,7 @@ export async function openaiSongMaterial(
 - 聞かれた順序にかかわらず、本人が曲にしたいと話したエピソードを選ぶ。DJの質問より先に自発的に答えた内容や、確認のあとで補足された内容も同じ根拠として使う。DJが例を出した直後の「ある」「それいいね」などの相づちや、本人が自分の場面として語っていない例、途中の雑談だけで題材を決めない。会場を回ったか、ここが最初か、何を見たかという挨拶の答えは題材にしない。会場の出来事でも、本人が曲の題材として自分から選んで話した場合は、その発言が質問より前でも選べる。DJだけが言ったこと、本人が除外した話、個人を特定できる内容は選ばない。曲調の質問と回答は話題変更と見なさず、それ以前の題材を残す。previousStory があれば、別の題材が明示されるまでそれを維持する。本人が別の話で作りたいと明示したら discardPreviousStory を true にする。普段の雑談や曲調の返答では false。
 
 曲調:
-- musicFields の reference（参考曲・歌手）、genre（ジャンル）、tempo（テンポ）、mood（雰囲気）、voice（歌声の性別・質感）、instruments（楽器）、dynamics（盛り上がり方）を確認する。項目ごとに、本人の最新の希望を15文字程度の短い日本語のフレーズで hint に、根拠となる本人の一発言から連続した原文を evidence に入れる。確認の「はい」ではなく、本人が伝えた希望を根拠にする。曲調の質問より前に思い出と一緒に伝えた希望や、聞き取りのあとで補足した希望も採用する。不明や項目単体をおまかせの場合は両方空にする。
+- musicFields の reference（参考曲・歌手）、genre（ジャンル）、tempo（テンポ）、mood（雰囲気）、voice（歌声の性別・質感）、instruments（楽器）、dynamics（盛り上がり方）を確認する。項目ごとに、本人の最新の希望を15文字程度の短い日本語のフレーズで hint に、根拠となる本人の一発言から連続した原文を evidence に入れ、status を specified にする。確認の「はい」ではなく、本人が伝えた希望を根拠にする。質問より前に伝えた希望や、聞き取りのあとで補足した希望も採用する。不明は missing で hint と evidence を空にする。「おまかせ」「希望はない」が直前の質問の項目だけを指す場合、その項目だけ delegated にして hint を空にし、evidence に発言の原文を入れる。他の項目の希望は維持する。
 - 参考曲や歌手名の固有名は reference だけに入れる。ほかの項目には本人が言った音の好みを、名前を省いて残す。voice では「女性で」「男性で」のような短い回答も拾い、性別が明示されたら hint に「女性」または「男性」を含める。曲の希望と、思い出の雰囲気を混同しない。DJだけが言った提案は採用しない。
 - musicStatus は、音の希望が一つでもあれば specified。曲調全体をおまかせと言った場合、または参考名以外の希望がなく本人がそのまま進めると確認した場合は default。材料が不足している場合は missing。全体を明示的におまかせと言った場合、musicFields は空にする。題材と曲調はそれぞれ独立して返す。`,
     input: JSON.stringify({ previousStory, conversation }),
@@ -145,8 +145,8 @@ export async function openaiSongMaterial(
         musicFields: {
           type: "object", additionalProperties: false, required: musicPreferenceKeys,
           properties: Object.fromEntries(musicPreferenceKeys.map((key) => [key, {
-            type: "object", additionalProperties: false, required: ["hint", "evidence"],
-            properties: { hint: { type: "string", maxLength: 60 }, evidence: { type: "string", maxLength: 250 } },
+            type: "object", additionalProperties: false, required: ["hint", "evidence", "status"],
+            properties: { hint: { type: "string", maxLength: 60 }, evidence: { type: "string", maxLength: 250 }, status: { type: "string", enum: ["specified", "delegated", "missing"] } },
           }])),
         },
         discardPreviousStory: { type: "boolean" },

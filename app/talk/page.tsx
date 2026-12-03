@@ -7,7 +7,7 @@ import { Guard, Stage } from "@/components/shell";
 import { RealtimeVoice } from "@/components/realtime-voice";
 import { DjDialogue } from "@/components/dj-dialogue";
 import { DjStage } from "@/components/dj-stage";
-import { interviewInstruction, isMusicConfirmation, musicConfirmationStep, nextInterviewStep } from "@/lib/memory-interview";
+import { interviewInstruction, isMusicConfirmation, musicConfirmationStep, nextInterviewStep, wasInterviewQuestionAsked } from "@/lib/memory-interview";
 import { isMeaningfulRadioTurn } from "@/lib/radio-name";
 import { isVocalGender, musicPreferenceFields, musicPreferenceKeys, type MusicPreferenceDiagnostics } from "@/lib/music-preferences";
 import { songIntroductionLine } from "@/lib/prompts/dj-yellow-bird";
@@ -351,6 +351,8 @@ function TalkInterview() {
     }
     if (jobStartLock.current) return;
     const step = interviewStep.current;
+    const previous = conversation.at(-2);
+    const asked = wasInterviewQuestionAsked(step, previous?.role === "assistant" ? previous.text : "");
     const confirming = isMusicConfirmation(text);
     const supplement = !confirming && isMeaningfulRadioTurn(text) && !/^(?:どうも)?ありがとう(?:ございます)?[。！!\s]*$/u.test(text);
     if (step >= musicConfirmationStep && supplement) setRecoveredMaterial(undefined);
@@ -367,21 +369,22 @@ function TalkInterview() {
       void checkMaterial(conversation, "review");
       return "補足を受け取ったことだけ伝える。「ありがとう、今の話も確認するね」と一言返す。曲の題材や曲調には触れない。";
     }
-    if (step >= musicConfirmationStep && confirming && materialIssue !== "story") {
+    if (step >= musicConfirmationStep && confirming && asked && materialIssue !== "story") {
       confirmInterview(conversation);
       return "「ありがとう、少し待っててね」と一言返す。曲の題材や曲調、歌詞などは言わない。";
     }
-    if (step < musicConfirmationStep && isMeaningfulRadioTurn(text)) {
+    if (step < musicConfirmationStep && asked && isMeaningfulRadioTurn(text)) {
       interviewStep.current = nextInterviewStep(step, text);
       update({ memoryInterviewStep: interviewStep.current });
     }
     if (supplement) void checkMaterial(conversation, "background");
     if (materialIssue === "story") return "思い出の中で具体的に何があったか、一つだけ聞く。曲の制作は始めない。";
+    if (materialIssue === "music") return "テンポ、雰囲気、歌声、楽器のうち、どれか一つ希望があるか短く聞く。曲調全体をおまかせにもできると伝える。曲の制作は始めない。";
     return interviewInstruction(interviewStep.current);
   }
 
   function confirmInterview(history: ConversationMessage[]) {
-    if (selection.current || jobStartLock.current) return;
+    if (interviewStep.current < musicConfirmationStep || selection.current || jobStartLock.current) return;
     if (recoveredMaterial) void composeProfile(recoveredMaterial);
     else void checkMaterial(history, "start");
   }
@@ -522,7 +525,7 @@ function TalkInterview() {
               ? "曲調の希望を読み取れませんでした。希望をもう一度話すか、「曲調はおまかせ」と伝えてください。"
               : error || "会話の読み取りに失敗しました。"}
           <button className="vn-finish" onClick={() => void checkMaterial(conversationRef.current, "review")}>この会話をもう一度読み取る</button>
-          {materialIssue === "music" && <button className="vn-finish" onClick={() => {
+          {materialIssue === "music" && (data.memoryInterviewStep ?? 0) >= musicConfirmationStep && <button className="vn-finish" onClick={() => {
             if (storyDraft.current) void composeProfile({ ...storyDraft.current, musicPreference: "おまかせ" });
           }}>曲調はおまかせで作る</button>}
         </p>}
@@ -541,7 +544,7 @@ function TalkInterview() {
               <li>曲調の取得状況
                 <ul>{musicPreferenceKeys.map((key) => {
                   const field = musicDiagnostics?.fields.find((item) => item.key === key);
-                  const status = !musicDiagnostics ? "抽出前" : !field?.hint ? "未取得" : !field.accepted ? "本人の発言で照合できず" : key === "reference" ? "取得（参考情報）" : "取得";
+                  const status = !musicDiagnostics ? "抽出前" : field?.deferred ? "おまかせ" : !field?.hint ? "未確認" : !field.accepted ? "本人の発言で照合できず" : key === "reference" ? "取得（参考情報）" : "取得";
                   return <li key={key}><b>{musicPreferenceFields[key]}</b> {status}{field?.hint && ` ／ ${field.hint}`}{field?.evidence && ` ／ 発言「${field.evidence}」`}</li>;
                 })}</ul>
               </li>

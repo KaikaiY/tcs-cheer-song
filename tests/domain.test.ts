@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { answerErrors, parseCreativeBrief, parseSongProfile, parseSubmission, requiredAnswerErrors } from "../lib/validation.ts";
 import { mockCreativeBrief } from "../lib/providers/mock-brief.ts";
-import { addMandatorySpec } from "../lib/prompt-format.ts";
+import { addMandatorySpec, MUSIC_PROMPT_LIMIT } from "../lib/prompt-format.ts";
 import { readBody, safeOrigin } from "../lib/api.ts";
 import { isSongWithdrawal, materialConversation, memoryMaterialConversation, wasSpokenInConversation, parseSongMaterial, songTopicConversation, songTopicQuestion } from "../lib/song-material.ts";
 import { formatRadioCaption } from "../lib/radio-brand.ts";
@@ -17,6 +17,41 @@ import { fillExpectedAnswer, mergeTalkAnswers, nextQuestionId } from "../lib/tal
 
 const profile = { version: "v1", summary: "資格の勉強を続けながら、自分に合う仕事を目指している。", personalMotifs: ["積み上げる毎日"], musicalHints: ["明るいポップ"] };
 const valid = { consent: true, style: "male_cheer_squad", answers: { nickname: "チームT", futureGoal: "資格の勉強を続けている", encouragementTarget: "一歩を踏み出す勇気", strength: "こつこつ続けられるところ", musicPreference: "元気" }, profile };
+
+test("a long arrangement preserves the verified memory and vocal preference", () => {
+  const brief = mockCreativeBrief(parseSubmission(valid));
+  const material = {
+    topic: "文化祭の帰り道",
+    scene: "雨の中で友達と駅まで走った",
+    sceneDetails: ["帰り道も楽しかったね"],
+    musicPreference: "女性ボーカル、やさしいピアノ",
+    vocalGender: "female" as const,
+  };
+  const { elevenMusicPrompt } = addMandatorySpec({
+    ...brief, elevenMusicPrompt: "細かな演出。".repeat(500),
+  }, false, material.vocalGender, material);
+  assert.ok(elevenMusicPrompt.length <= MUSIC_PROMPT_LIMIT - 150);
+  for (const fact of [material.topic, material.scene, ...material.sceneDetails, material.musicPreference]) {
+    assert.ok(elevenMusicPrompt.includes(fact));
+  }
+  assert.match(elevenMusicPrompt, /全編を女性ボーカル/);
+  assert.ok(elevenMusicPrompt.endsWith("。"));
+});
+
+test("leaving an instrument choice to the DJ preserves an earlier vocal preference", () => {
+  const conversation = [
+    { role: "user", text: "女性ボーカルがいい" },
+    { role: "assistant", text: "入れたい楽器はある？" },
+    { role: "user", text: "そこはおまかせ" },
+  ] as const;
+  const music = readMusicPreferences({
+    voice: { hint: "女性", evidence: conversation[0].text, status: "specified" },
+    instruments: { hint: "", evidence: conversation[2].text, status: "delegated" },
+  }, [...conversation], "specified", false);
+  assert.equal(music.vocalGender, "female");
+  assert.equal(music.preference, "女性ボーカル");
+  assert.equal(music.fields.find(({ key }) => key === "instruments")?.deferred, true);
+});
 
 test("only three conversation facts are structurally required, while a profile is required for generation", () => { assert.equal(Object.keys(answerErrors(valid.answers)).length, 0); assert.equal(Object.keys(requiredAnswerErrors({ ...valid.answers, nickname: "", strength: "" })).length, 0); assert.ok(requiredAnswerErrors({ ...valid.answers, futureGoal: " " }).futureGoal); assert.ok(answerErrors({ ...valid.answers, strength: "あ".repeat(161) }).strength); assert.throws(() => parseSubmission({ ...valid, consent: false })); assert.throws(() => parseSubmission({ ...valid, style: "other" })); assert.throws(() => parseSubmission({ ...valid, profile: undefined })); });
 test("song profile only accepts bounded, structured conversation facts", () => { assert.equal(parseSongProfile(profile).summary, profile.summary); assert.throws(() => parseSongProfile({ ...profile, personalMotifs: ["x", "y", "z", "a", "b"] })); });
