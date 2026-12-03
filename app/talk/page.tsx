@@ -502,7 +502,7 @@ function TalkInterview() {
             <option value="male">男性</option>
           </select></label>}
           {canConfirm && <button type="button" className="vn-finish" onClick={() => confirmInterview(conversationRef.current)}>この内容で曲を作る</button>}
-          {playable && voiceFallback && <button className="vn-finish" onClick={openResult}>今夜の一曲を聴く　→</button>}
+          {playable && voiceFallback && <button className="vn-finish" onClick={openResult}>音楽を聴く　→</button>}
         </div>
         {!job && !nickname && <label className="nickname-check">呼び名の聞き取り確認・修正<input value={data.answers.nickname} onChange={(event) => correctNickname(event.target.value)} placeholder="例：かいかい" maxLength={24} /></label>}
         {showDevelopmentControls && isDemo && !job && <label className="mock-control">モック検証用<select value={data.mockScenario || "quick"} onChange={(event) => update({ mockScenario: event.target.value as MockScenario })}>{(Object.keys(mockLabels) as MockScenario[]).map((scenario) => <option key={scenario} value={scenario}>{mockLabels[scenario]}</option>)}</select></label>}
